@@ -63,15 +63,32 @@ pub async fn maybe_upgrade(cfg: &ClientConfig, resp: &LoginResp) -> Result<bool>
         "self-upgrade starting (before tunnels are opened)"
     );
 
+    // A failed upgrade must never take the tunnel down: log and keep running
+    // the current build.
     let cfg = cfg.clone();
-    tokio::task::spawn_blocking(move || apply(&cfg, &info))
-        .await
-        .context("self-upgrade task panicked")??;
-    Ok(false)
+    match tokio::task::spawn_blocking(move || apply(&cfg, &info)).await {
+        Ok(Ok(())) => Ok(false),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "self-upgrade failed; staying on the current build");
+            Ok(false)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "self-upgrade task panicked; staying on the current build");
+            Ok(false)
+        }
+    }
 }
 
 fn apply(cfg: &ClientConfig, info: &UpdateInfo) -> Result<()> {
     let exe = std::env::current_exe().context("resolve current exe")?;
+    // The desktop shell embeds this client; it has its own updater.
+    if exe
+        .file_name()
+        .map(|n| n.to_string_lossy().contains("desktop"))
+        .unwrap_or(false)
+    {
+        bail!("running inside orbien-desktop; skipping CLI self-upgrade");
+    }
     let artifact = download(&info.url)?;
     if !info.sha256.is_empty() {
         let got = hex::encode(Sha256::digest(&artifact));

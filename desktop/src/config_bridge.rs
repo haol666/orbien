@@ -151,6 +151,7 @@ pub fn load_merge_server_fields(
             tunnels: Vec::new(),
             udp_packet_size: 1500,
             log: Default::default(),
+            update: Default::default(),
         }
     };
 
@@ -265,6 +266,7 @@ fn build_base(
         tunnels,
         udp_packet_size: 1500,
         log: Default::default(),
+        update: Default::default(),
     };
     cfg.auth.auth_type = "token".into();
     cfg.auth.token = token.to_string();
