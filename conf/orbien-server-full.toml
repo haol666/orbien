@@ -12,7 +12,50 @@ udpPacketSize = 1500
 
 [auth]
 type = "token"
+# Legacy shared token: authenticates as ANY user name with NO policy
+# (unrestricted). Kept for compatibility; prefer [[clients]] below and leave
+# this empty when unused.
 token = "YOUR_TOKEN"
+
+# ---------------------------------------------------------------------------
+# Per-client credentials + authorization policy (server-authoritative)
+#
+# - token / tokenSha256 are mutually exclusive; the sha256 form keeps the
+#   secret out of the config file (echo -n '<token>' | sha256sum).
+# - Defaults are DENY: enabled = false and an empty window mean "registered
+#   but never opened". Ports in [[clients.tunnels]] are fixed by the server;
+#   a client may send remotePort = 0 and receive the port from this policy.
+# - window entries are OR-combined, server local timezone:
+#     "always" | "*" | "daily" | "08:00-20:00" | "22:00-02:00" (overnight)
+#     "Mon-Fri 09:00-18:00" | "Mon,Tue,Sat 10:00-12:00" | "weekdays" | "weekend"
+# ---------------------------------------------------------------------------
+
+[[clients]]
+name = "laptop-a"
+token = "CHANGE_ME_TOKEN_A"
+enabled = true
+window = ["always"]
+
+[[clients.tunnels]]
+name = "ssh"
+port = 19022
+protocol = "tcp"
+enabled = true
+window = ["Mon-Fri 09:00-18:00"]
+
+[[clients]]
+name = "nas-b"
+tokenSha256 = "CHANGE_ME_SHA256_HEX"
+enabled = true
+window = ["weekdays 08:00-20:00"]
+protocols = ["tcp"]
+
+[[clients.tunnels]]
+name = "ssh"
+port = 19023
+protocol = "tcp"
+enabled = true
+window = ["always"]
 
 [transport]
 tcpMux = true
