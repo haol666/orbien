@@ -4,14 +4,14 @@ mod log;
 mod server;
 
 pub use client::{
-    ClientConfig, ClientTlsConfig, PluginConfig, TransportConfig, TunnelConfig,
-    TunnelTransportConfig, UpdateConfig,
+    ClientConfig, ClientTlsConfig, ClientUpdateConfig, PluginConfig, TransportConfig, TunnelConfig,
+    TunnelTransportConfig,
 };
 pub use env::{contains_env_placeholders, expand_env_placeholders};
 pub use log::LogConfig;
 pub use server::{
     parse_host_port, ClientAuth, DashboardConfig, DashboardTlsConfig, QuicConfig, ServerConfig,
-    ServerTlsConfig, ServerTransportConfig, TunnelRule, UpdateConfig,
+    ServerTlsConfig, ServerTransportConfig, ServerUpdateConfig, TunnelRule,
 };
 
 use anyhow::Context;

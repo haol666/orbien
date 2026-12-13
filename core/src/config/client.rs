@@ -35,12 +35,12 @@ pub struct ClientConfig {
 
     /// Self-upgrade behaviour against server-advertised builds.
     #[serde(default)]
-    pub update: UpdateConfig,
+    pub update: ClientUpdateConfig,
 }
 
 /// `[update]` on the client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpdateConfig {
+pub struct ClientUpdateConfig {
     /// Apply an advertised upgrade automatically (default: true).
     #[serde(default = "default_update_auto")]
     pub auto: bool,
@@ -53,7 +53,7 @@ fn default_update_auto() -> bool {
     true
 }
 
-impl Default for UpdateConfig {
+impl Default for ClientUpdateConfig {
     fn default() -> Self {
         Self {
             auto: true,

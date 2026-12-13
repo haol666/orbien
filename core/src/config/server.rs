@@ -55,12 +55,12 @@ pub struct ServerConfig {
 
     /// Client self-upgrade advertisement (manifest with per-target assets).
     #[serde(default)]
-    pub update: UpdateConfig,
+    pub update: ServerUpdateConfig,
 }
 
 /// `[update]`: where the server reads the client upgrade manifest from.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct UpdateConfig {
+pub struct ServerUpdateConfig {
     #[serde(default)]
     pub enabled: bool,
     /// Path to the JSON manifest (see `server/src/update.rs`).
@@ -431,6 +431,7 @@ impl Default for ServerConfig {
             dashboard: DashboardConfig::default(),
             udp_packet_size: default_udp_packet_size(),
             log: super::LogConfig::default(),
+            update: ServerUpdateConfig::default(),
         }
     }
 }
