@@ -5,13 +5,13 @@ mod server;
 
 pub use client::{
     ClientConfig, ClientTlsConfig, PluginConfig, TransportConfig, TunnelConfig,
-    TunnelTransportConfig,
+    TunnelTransportConfig, UpdateConfig,
 };
 pub use env::{contains_env_placeholders, expand_env_placeholders};
 pub use log::LogConfig;
 pub use server::{
     parse_host_port, ClientAuth, DashboardConfig, DashboardTlsConfig, QuicConfig, ServerConfig,
-    ServerTlsConfig, ServerTransportConfig, TunnelRule,
+    ServerTlsConfig, ServerTransportConfig, TunnelRule, UpdateConfig,
 };
 
 use anyhow::Context;

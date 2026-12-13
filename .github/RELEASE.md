@@ -1,86 +1,60 @@
-# ORBIEN v3.11.0-fork.1
+# ORBIEN v3.12.0-fork.1
 
-内部加固版（fork of orbien v3.10.0）：单 token → 每客户端独立凭据 + 服务端权威策略 + 时间窗。
+在 3.11.0-fork.1 基础上补齐**向后兼容**与**客户端自动升级**：升级过程不断通道，新旧版本可混跑，客户端可自动跟进服务端发布的新版本。
 
-## 破坏性变更
+## 兼容性（本次不再有破坏性变更）
 
-- **认证协议变更**：Login / NewDataConn 消息新增 `token` 字段，token 在 TLS 通道内直传，服务端常数时间比对。
-- **服务端与客户端必须同时升级**：旧客户端连接新服务端会被 `authorization failed` 拒绝，反之亦然。
-- **空 token 不再被接受**（上游 v3.10.0 存在空 token 匿名登录路径，已修复）。
+- **旧客户端（v3.10.0）可直连新服务端**：Login 只带 HMAC `auth_digest` 时，服务端用 `[auth] token` 走 v3.10.0 原校验路径（含时间戳容差与重放缓存），登录成功并记审计日志；数据连接同样支持 digest 校验。
+- **新客户端可直连旧服务端**：Login 同时携带 `token` 与 `auth_digest`，旧服务端按 digest 校验；`LoginResp` 新增字段均为可选，旧服务端不返回时客户端按无策略（unrestricted）处理。
+- **升级顺序不再强制**：可以先换服务端、旧客户端继续跑；也可以先换部分客户端。
 
-## 新能力
+## 新增：客户端自动升级
 
-- **每客户端独立 token**：`[[clients]]` 支持 `token` 或 `tokenSha256`（摘要存储，配置文件不落明文）。
-- **服务端权威策略**：登录响应内嵌 `policy`（`features = ["policy"]`），客户端据此决定注册哪些隧道；策略不在客户端配置里，无法被客户端绕过。
-- **默认拒绝**：`[[clients]]` 默认 `enabled = false`、空 `window` = 注册了但不开放。
-- **端口由服务端固定**：`[[clients.tunnels]]` 绑定 name → port/protocol；客户端端口不符会被策略改写，客户端可写 `remotePort = 0` 完全依赖下发。
-- **时间窗**：`always` / `08:00-20:00` / `Mon-Fri 09:00-18:00` / `weekdays` / `weekend`，支持跨夜 `22:00-02:00`；按服务端本地时区。到点自动开/关隧道，服务端另有 30 秒周期扫描强制关闭超窗隧道。
-- **审计**：认证成功、策略拒绝注册均记录客户端名与用户名。
+- 服务端 `[update]` 读取 JSON manifest（见 `conf/update-manifest.example.json`），按客户端 `os/arch` 选出目标版本与下载地址，随 `LoginResp.update` 下发；版本不新于客户端时不发送。
+- 客户端在**注册隧道之前**检查并应用升级：下载（仅 HTTPS，可用 `ORBIEN_UPDATE_INSECURE=1` 放行 http 实验）→ SHA-256 校验 → 解压取 `orbien` → `--version` 自检 → 备份为 `<exe>.old` → 原子替换 → 以原参数重启。升级发生在隧道建立前，**不会中断已有通道**。
+- 关闭方式：客户端 `[update] auto = false`，或环境变量 `ORBIEN_NO_AUTO_UPDATE=1`；服务端 manifest 里 `required = true` 可强制。
 
-## 服务端配置示例
+## 配置
 
-```toml
-[[clients]]
-name = "laptop-a"
-token = "SOME_LONG_RANDOM_TOKEN"
-enabled = true
-window = ["always"]
-
-[[clients.tunnels]]
-name = "ssh"
-port = 19022
-protocol = "tcp"
-enabled = true
-window = ["Mon-Fri 09:00-18:00"]
-
-[[clients]]
-name = "nas-b"
-tokenSha256 = "<sha256 hex>"      # echo -n '<token>' | sha256sum
-enabled = true
-window = ["weekdays 08:00-20:00"]
-protocols = ["tcp"]
-
-[[clients.tunnels]]
-name = "ssh"
-port = 19023
-protocol = "tcp"
-enabled = true
-```
-
-完整示例见 `conf/orbien-server-full.toml`。
-
-## 客户端配置（极简）
+服务端：
 
 ```toml
-serverAddr = "your-server:9527"
-user = "laptop-a"
-
-[auth]
-token = "SOME_LONG_RANDOM_TOKEN"
-
-[[tunnels]]
-name = "ssh"
-protocol = "tcp"
-localIP = "127.0.0.1"
-localPort = 22
-remotePort = 0        # 0 = 端口由服务端策略下发
+[update]
+enabled = true
+manifest = "./update-manifest.json"
 ```
 
-客户端只保留凭据与本地服务映射；隧道名、端口、开关状态、开放时间全部以服务端策略为准。
+客户端（默认开启）：
 
-## 兼容性
+```toml
+[update]
+auto = true
+# dir = "/opt/orbien"   # 暂存目录，默认与二进制同目录
+```
 
-- `[auth] token`（旧共享 token）保留为「任意用户名、无策略（unrestricted）」入口，启动时打印告警。迁移期可用，稳定后建议删除。
-- 连接到没有策略字段的旧服务端时，客户端按 unrestricted 处理（行为同 v3.10.0）。
+manifest：
 
-## 升级步骤
+```json
+{
+  "version": "3.12.0-fork.1",
+  "required": false,
+  "assets": {
+    "linux_amd64": { "url": "https://.../orbien_3.12.0-fork.1_linux_amd64_gnu.tar.gz", "sha256": "…" },
+    "linux_arm64": { "url": "…", "sha256": "…" },
+    "any":        { "url": "…", "sha256": "…" }
+  }
+}
+```
 
-1. 服务端换二进制/镜像，更新 `server.toml`（加 `[[clients]]`）。
-2. 所有客户端换二进制，更新配置（token + `remotePort = 0` 可选）。
-3. 先升级服务端再升级客户端会短暂不可用；二者需在同一次维护窗口内完成。
+## 3.11.0-fork.1 已有的能力
+
+- 每客户端独立 token（`token` / `tokenSha256`），常数时间比对。
+- 服务端权威策略：默认拒绝、端口固定、协议白名单、时间窗（含跨夜），30 秒周期强制收敛。
+- 策略随登录响应内嵌下发，无额外往返。
 
 ## 已知限制
 
-- 服务端对 tcp 隧道内容不可见：注册信息只含隧道名/协议/远端端口/带宽，`service` 与 `plugin`（如 socks5）配置留在客户端，服务端无法区分隧道承载的协议。
-- 时间窗按服务端本地时区计算，不随客户端时区变化。
-- 策略经由登录响应下发、30 秒周期同步；窗口切换最多有 30 秒延迟。
+- 自动升级只处理客户端自身二进制；服务端升级仍走镜像/二进制替换。
+- Windows 下运行中的 exe 无法被替换，升级会中止并保持旧进程运行（需人工替换）。
+- 服务端对 tcp 隧道内容不可见；`plugin`（如 socks5）配置留在客户端。
+- 时间窗按服务端本地时区计算。

@@ -52,6 +52,20 @@ pub struct ServerConfig {
 
     #[serde(default)]
     pub log: super::LogConfig,
+
+    /// Client self-upgrade advertisement (manifest with per-target assets).
+    #[serde(default)]
+    pub update: UpdateConfig,
+}
+
+/// `[update]`: where the server reads the client upgrade manifest from.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UpdateConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Path to the JSON manifest (see `server/src/update.rs`).
+    #[serde(default)]
+    pub manifest: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

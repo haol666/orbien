@@ -57,6 +57,27 @@ pub struct LoginResp {
     /// Absent (None) on upstream servers = unrestricted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<Policy>,
+    /// Client self-upgrade advertisement (version + artifact for this target).
+    /// Absent = the server does not ask this client to upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateInfo>,
+}
+
+/// Where a client can fetch a newer build of itself.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UpdateInfo {
+    /// Target version, compared against the client's own version.
+    #[serde(default)]
+    pub version: String,
+    /// Direct download URL (https) for the client's os/arch target.
+    #[serde(default)]
+    pub url: String,
+    /// Hex SHA-256 of the downloaded artifact (tarball or bare binary).
+    #[serde(default)]
+    pub sha256: String,
+    /// Upgrade even when `[update].auto` is false (operator override).
+    #[serde(default)]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -30,3 +30,8 @@ rustls = { workspace = true }
 httparse = { workspace = true }
 hostname = { workspace = true }
 fast-socks5 = "1.0"
+sha2 = { workspace = true }
+hex = { workspace = true }
+flate2 = "1"
+tar = "0.4"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

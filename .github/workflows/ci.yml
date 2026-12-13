@@ -51,3 +51,13 @@ jobs:
 
       - name: Build release bins
         run: cargo build --release --locked -p orbien-server -p orbien-client
+
+      - name: Upload release bins
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-release-bins
+          path: |
+            target/release/orbien
+            target/release/orbien-server
+          if-no-files-found: error
+          retention-days: 7

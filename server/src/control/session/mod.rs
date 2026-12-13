@@ -8,7 +8,7 @@ use crate::tunnel::{
 use anyhow::Result;
 use chrono::Local;
 use orbien_core::config::ServerConfig;
-use orbien_core::msg::{self, KickOut, Message, Ping, PolicyReq, Pong};
+use orbien_core::msg::{self, KickOut, Message, Ping, PolicyReq, Pong, UpdateInfo};
 use orbien_core::policy::ClientPolicy;
 use orbien_core::transport::DynStream;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -39,6 +39,8 @@ pub struct Control {
     pub client_ip: String,
     pub connected_at: Instant,
     policy: Arc<ClientPolicy>,
+    /// Publicly advertised self-upgrade for this client (None = current).
+    update: Option<UpdateInfo>,
     cfg: ServerConfig,
     reader: Mutex<CtrlRead>,
     writer: Mutex<CtrlWrite>,
@@ -80,6 +82,7 @@ impl Control {
         version: String,
         client_ip: String,
         policy: Arc<ClientPolicy>,
+        update: Option<UpdateInfo>,
         metrics: Arc<MemMetrics>,
         tunnel_registry: Arc<TunnelRegistry>,
         tcp_ports: Arc<PortTable>,
@@ -101,6 +104,7 @@ impl Control {
             client_ip,
             connected_at: Instant::now(),
             policy,
+            update,
             cfg,
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
@@ -173,6 +177,14 @@ impl Control {
         let _ = self.finished.send(true);
     }
 
+    fn features(&self) -> Vec<String> {
+        let mut f = vec!["policy".to_string()];
+        if self.update.is_some() {
+            f.push("update".to_string());
+        }
+        f
+    }
+
     pub async fn send_login_ok(&self, version: &str) -> Result<()> {
         let mut writer = self.writer.lock().await;
         msg::write_msg(
@@ -181,8 +193,9 @@ impl Control {
                 version: version.into(),
                 session_id: self.session_id.clone(),
                 error: String::new(),
-                features: vec!["policy".into()],
+                features: self.features(),
                 policy: Some(self.policy.to_message()),
+                update: self.update.clone(),
             }),
         )
         .await?;
@@ -201,6 +214,7 @@ impl Control {
                 error: error.into(),
                 features: Vec::new(),
                 policy: None,
+                update: None,
             }),
         )
         .await?;

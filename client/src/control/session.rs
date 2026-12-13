@@ -143,6 +143,11 @@ impl Control {
 
         tracing::info!(session_id = %resp.session_id, "login ok");
 
+        // Server-advertised self-upgrade, applied *before* any tunnel is
+        // registered so a live channel is never torn down by the swap.
+        // On success the process is replaced and this call does not return.
+        crate::update::maybe_upgrade(&cfg_snapshot, &resp).await?;
+
         // Authorization policy rides inline on LoginResp (no extra round
         // trip, no ordering race with server-initiated messages).
         // Absent (upstream servers) = unrestricted.

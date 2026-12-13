@@ -107,3 +107,10 @@ password = "123456"
 file = "./orbien.log"
 level = "info"
 maxDays = 3
+
+# Self-upgrade: the server advertises a newer build (see server [update]
+# manifest); the client applies it before opening tunnels. Disable with
+# auto = false, or ORBIEN_NO_AUTO_UPDATE=1 in the environment.
+[update]
+auto = true
+# dir = "/opt/orbien"   # staging dir, defaults to the binary's directory

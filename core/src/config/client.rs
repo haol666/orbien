@@ -32,6 +32,34 @@ pub struct ClientConfig {
 
     #[serde(default)]
     pub log: super::LogConfig,
+
+    /// Self-upgrade behaviour against server-advertised builds.
+    #[serde(default)]
+    pub update: UpdateConfig,
+}
+
+/// `[update]` on the client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    /// Apply an advertised upgrade automatically (default: true).
+    #[serde(default = "default_update_auto")]
+    pub auto: bool,
+    /// Optional directory for staging the new binary (default: exe dir).
+    #[serde(default)]
+    pub dir: String,
+}
+
+fn default_update_auto() -> bool {
+    true
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            dir: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

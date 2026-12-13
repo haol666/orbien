@@ -21,7 +21,39 @@ impl Service {
         login: Login,
         peer: SocketAddr,
     ) -> Result<()> {
-        let client_name = match self.auth.verify(&login.user, &login.token) {
+        // New clients present `token` over TLS. v3.10.0 clients only send an
+        // HMAC `auth_digest` keyed by the legacy `[auth] token`; accept that
+        // path so an in-place upgrade never breaks a live tunnel.
+        let client_name = if !login.token.is_empty() {
+            self.auth.verify(&login.user, &login.token)
+        } else if !login.auth_digest.is_empty() {
+            match self.auth.legacy_token() {
+                Some(legacy) => match orbien_core::auth::verify_login(
+                    legacy,
+                    &login.auth_digest,
+                    login.timestamp,
+                    orbien_core::auth::unix_now_secs(),
+                    &self.replay,
+                ) {
+                    Ok(()) => {
+                        tracing::warn!(
+                            %peer,
+                            user = %login.user,
+                            "legacy v3.10.0 HMAC client authenticated (unrestricted); upgrade it"
+                        );
+                        Some(String::new())
+                    }
+                    Err(reason) => {
+                        tracing::warn!(%peer, user = %login.user, %reason, "legacy HMAC login rejected");
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        let client_name = match client_name {
             Some(name) => name,
             None => {
                 tracing::warn!(
@@ -38,6 +70,7 @@ impl Service {
                         error: "authorization failed".into(),
                         features: Vec::new(),
                         policy: None,
+                        update: None,
                     }),
                 )
                 .await;
@@ -81,6 +114,21 @@ impl Service {
             .cloned()
             .unwrap_or_else(|| Arc::new(orbien_core::policy::ClientPolicy::unrestricted()));
 
+        // Advertise a self-upgrade only if the manifest has a newer build for
+        // this client's os/arch. Clients already current get nothing.
+        let update = self
+            .update
+            .as_ref()
+            .and_then(|m| m.pick(&login.version, &login.os, &login.arch));
+        if let Some(u) = &update {
+            tracing::info!(
+                %user,
+                client_version = %login.version,
+                target = %u.version,
+                "offering client self-upgrade"
+            );
+        }
+
         let control = Control::new(
             session_id.clone(),
             generation,
@@ -98,6 +146,7 @@ impl Service {
             login.version.clone(),
             client_ip,
             policy,
+            update,
             Arc::clone(&self.metrics),
             Arc::clone(&self.tunnel_registry),
             Arc::clone(&self.tcp_ports),
@@ -194,10 +243,30 @@ impl Service {
                 ))
             }
         };
-        if self.auth.verify(&control.user, &nw.token).is_none() {
+        let authenticated = if !nw.token.is_empty() {
+            self.auth.verify(&control.user, &nw.token).is_some()
+        } else if !nw.auth_digest.is_empty() {
+            // v3.10.0 client: digest keyed by the legacy [auth] token.
+            self.auth
+                .legacy_token()
+                .map(|legacy| {
+                    orbien_core::auth::verify_auth_digest(
+                        legacy,
+                        &nw.auth_digest,
+                        nw.timestamp,
+                        orbien_core::auth::unix_now_secs(),
+                        None,
+                    )
+                    .is_ok()
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if !authenticated {
             tracing::warn!(
                 session_id = %nw.session_id,
-                "data connection authentication failed: token mismatch"
+                "data connection authentication failed: token/digest mismatch"
             );
             return Err(anyhow!(
                 "data connection authentication failed for session_id={}",
@@ -218,6 +287,7 @@ async fn reject_login(mut stream: DynStream, error: &str) -> Result<()> {
             error: error.into(),
             features: Vec::new(),
             policy: None,
+            update: None,
         }),
     )
     .await;

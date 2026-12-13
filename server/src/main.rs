@@ -4,6 +4,7 @@ mod dashboard;
 mod metrics;
 mod service;
 mod tunnel;
+mod update;
 
 use anyhow::Result;
 use clap::Parser;

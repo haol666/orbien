@@ -60,13 +60,19 @@ impl TokenValue {
 pub struct AuthTable {
     by_name: HashMap<String, TokenValue>,
     any_user: Option<TokenValue>,
+    /// Plaintext copy of the legacy `[auth] token`, kept only because the
+    /// v3.10.0 protocol authenticates with an HMAC digest keyed by it. New
+    /// clients send `token` in the clear (inside TLS) instead.
+    legacy_plain: Option<String>,
 }
 
 impl AuthTable {
     pub fn build(legacy_token: &str, clients: &[(String, String, String)]) -> Result<Self> {
         let mut table = AuthTable::default();
         if !legacy_token.trim().is_empty() {
-            table.any_user = Some(TokenValue::Plain(legacy_token.trim().to_string()));
+            let tok = legacy_token.trim().to_string();
+            table.any_user = Some(TokenValue::Plain(tok.clone()));
+            table.legacy_plain = Some(tok);
         }
         for (name, plain, hash_hex) in clients {
             let name = name.trim();
@@ -84,6 +90,11 @@ impl AuthTable {
 
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty() && self.any_user.is_none()
+    }
+
+    /// Legacy `[auth] token` in plaintext, for v3.10.0 HMAC digest auth.
+    pub fn legacy_token(&self) -> Option<&str> {
+        self.legacy_plain.as_deref()
     }
 
     pub fn is_empty_for(&self, user: &str) -> bool {

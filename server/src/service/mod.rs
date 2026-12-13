@@ -28,7 +28,11 @@ pub struct Service {
     pub(crate) controls: Arc<Mutex<SessionMap>>,
     pub(crate) agents: Arc<AgentRegistry>,
     pub(crate) auth: Arc<AuthTable>,
+    /// Replay cache for legacy (v3.10.0) HMAC login digests.
+    pub(crate) replay: orbien_core::auth::ReplayCache,
     pub(crate) policies: HashMap<String, Arc<ClientPolicy>>,
+    /// Client upgrade manifest, when `[update]` is enabled and loaded.
+    pub(crate) update: Option<Arc<crate::update::Manifest>>,
     http_gw: Option<Arc<HttpGw>>,
     https_gw: Option<Arc<HttpsGw>>,
     tls_config: Arc<rustls::ServerConfig>,
@@ -61,6 +65,28 @@ impl Service {
                 "legacy [auth] token is set: it authenticates as ANY client name; prefer [[clients]] entries"
             );
         }
+        let update = if cfg.update.enabled {
+            match crate::update::load_optional(&cfg.update.manifest) {
+                Ok(Some(m)) => {
+                    tracing::info!(
+                        version = %m.version,
+                        assets = m.assets.len(),
+                        "client update manifest loaded"
+                    );
+                    Some(Arc::new(m))
+                }
+                Ok(None) => {
+                    tracing::warn!("[update].enabled=true but update.manifest is empty");
+                    None
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to load update manifest; clients will not be upgraded");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let http_gw = if cfg.http_gw_enabled() {
             Some(Arc::new(HttpGw::new(cfg.http_gw_port)))
         } else {
@@ -82,7 +108,9 @@ impl Service {
             controls: Arc::new(Mutex::new(HashMap::new())),
             agents: Arc::new(AgentRegistry::new()),
             auth,
+            replay: orbien_core::auth::ReplayCache::new(),
             policies,
+            update,
             http_gw,
             https_gw,
             tls_config,
