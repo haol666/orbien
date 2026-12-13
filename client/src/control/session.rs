@@ -108,7 +108,7 @@ impl Control {
         // HMAC digest for older ones, so an old server keeps accepting us.
         let login_ts = now_secs();
         let login = Login {
-            version: VERSION.into(),
+            version: crate::update::current_version(),
             hostname: hostname(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),

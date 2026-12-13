@@ -451,6 +451,9 @@ impl ServerConfig {
     }
 
     fn resolve_paths(&mut self, base: &Path) {
+        if !self.update.manifest.trim().is_empty() {
+            self.update.manifest = super::resolve_maybe_relative(base, &self.update.manifest);
+        }
         let tls = &mut self.transport.tls;
         tls.cert_file = super::resolve_maybe_relative(base, &tls.cert_file);
         tls.key_file = super::resolve_maybe_relative(base, &tls.key_file);
