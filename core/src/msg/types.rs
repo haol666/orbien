@@ -31,6 +31,8 @@ pub struct Login {
     #[serde(default)]
     pub auth_digest: String,
     #[serde(default)]
+    pub token: String,
+    #[serde(default)]
     pub timestamp: i64,
     #[serde(default)]
     pub session_id: String,
@@ -105,6 +107,8 @@ pub struct NewDataConn {
     pub session_id: String,
     #[serde(default)]
     pub auth_digest: String,
+    #[serde(default)]
+    pub token: String,
     #[serde(default)]
     pub timestamp: i64,
 }

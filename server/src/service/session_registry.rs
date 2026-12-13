@@ -6,7 +6,6 @@ use super::session_table::{self, remove_if_current, swap_in_locked};
 use super::Service;
 use crate::control::Control;
 use anyhow::{anyhow, Result};
-use orbien_core::auth;
 use orbien_core::msg::{self, Login, LoginResp, Message, NewDataConn};
 use orbien_core::transport::DynStream;
 use orbien_core::VERSION;
@@ -22,26 +21,28 @@ impl Service {
         login: Login,
         peer: SocketAddr,
     ) -> Result<()> {
-        if let Err(reason) = auth::verify_login(
-            &self.cfg.auth.token,
-            &login.auth_digest,
-            login.timestamp,
-            auth::unix_now_secs(),
-            &self.auth_replay,
-        ) {
-            tracing::warn!(%reason, %peer, "login rejected");
-            let mut stream = stream;
-            let _ = msg::write_msg(
-                &mut stream,
-                &Message::LoginResp(LoginResp {
-                    version: VERSION.into(),
-                    session_id: String::new(),
-                    error: "authorization failed".into(),
-                }),
-            )
-            .await;
-            return Err(anyhow!("authorization failed"));
-        }
+        let client_name = match self.auth.verify(&login.user, &login.token) {
+            Some(name) => name,
+            None => {
+                tracing::warn!(
+                    %peer,
+                    user = %login.user,
+                    "login rejected: token mismatch or unknown client"
+                );
+                let mut stream = stream;
+                let _ = msg::write_msg(
+                    &mut stream,
+                    &Message::LoginResp(LoginResp {
+                        version: VERSION.into(),
+                        session_id: String::new(),
+                        error: "authorization failed".into(),
+                    }),
+                )
+                .await;
+                return Err(anyhow!("authorization failed"));
+            }
+        };
+        tracing::info!(%peer, user = %login.user, client = %client_name, "client authenticated");
 
         let user = match sanitize_wire_id(&login.user, MAX_USER_LEN) {
             Ok(u) => u,
@@ -174,34 +175,27 @@ impl Service {
         if nw.session_id.trim().is_empty() {
             return Err(anyhow!("empty session_id for data connection"));
         }
-        if let Err(reason) = auth::verify_auth_digest(
-            &self.cfg.auth.token,
-            &nw.auth_digest,
-            nw.timestamp,
-            auth::unix_now_secs(),
-            None,
-        ) {
+        let control = match session_table::lookup_accepting(&self.controls, &nw.session_id).await {
+            Some(c) => c,
+            None => {
+                return Err(anyhow!(
+                    "no accepting control for data connection session_id={}",
+                    nw.session_id
+                ))
+            }
+        };
+        if self.auth.verify(&control.user, &nw.token).is_none() {
             tracing::warn!(
-                %reason,
                 session_id = %nw.session_id,
-                "data connection authentication failed"
+                "data connection authentication failed: token mismatch"
             );
             return Err(anyhow!(
                 "data connection authentication failed for session_id={}",
                 nw.session_id
             ));
         }
-
-        match session_table::lookup_accepting(&self.controls, &nw.session_id).await {
-            Some(c) => {
-                c.push_data_conn(stream).await;
-                Ok(())
-            }
-            None => Err(anyhow!(
-                "no accepting control for data connection session_id={}",
-                nw.session_id
-            )),
-        }
+        control.push_data_conn(stream).await;
+        Ok(())
     }
 }
 

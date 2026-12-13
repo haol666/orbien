@@ -101,8 +101,6 @@ impl Control {
             "control stream opened"
         );
 
-        let timestamp = now_secs();
-        let auth_digest = auth::compute_auth_digest(&cfg_snapshot.auth.token, timestamp);
         let login = Login {
             version: VERSION.into(),
             hostname: hostname(),
@@ -110,8 +108,9 @@ impl Control {
             arch: std::env::consts::ARCH.into(),
             user: cfg_snapshot.user.clone(),
             agent_id: cfg_snapshot.agent_id.clone(),
-            auth_digest,
-            timestamp,
+            auth_digest: String::new(),
+            token: cfg_snapshot.auth.token.clone(),
+            timestamp: 0,
             session_id: previous_session_id,
             pool_count: cfg_snapshot.transport.pool_count,
         };
@@ -568,7 +567,6 @@ impl Control {
     async fn handle_req_data_conn(self: Arc<Self>) -> Result<()> {
         let mut data = self.connector.open().await?;
 
-        let timestamp = now_secs();
         let (session_id, token) = {
             let cfg = self.cfg.read().await;
             (self.session_id.clone(), cfg.auth.token.clone())
@@ -577,8 +575,9 @@ impl Control {
             &mut data,
             &Message::NewDataConn(NewDataConn {
                 session_id,
-                auth_digest: auth::compute_auth_digest(&token, timestamp),
-                timestamp,
+                auth_digest: String::new(),
+                token,
+                timestamp: 0,
             }),
         )
         .await?;

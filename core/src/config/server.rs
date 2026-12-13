@@ -26,6 +26,10 @@ pub struct ServerConfig {
     #[serde(default)]
     pub auth: AuthConfig,
 
+    /// Per-client credentials. `[auth] token` remains a legacy any-user token.
+    #[serde(default)]
+    pub clients: Vec<ClientAuth>,
+
     #[serde(
         default = "default_proxy_addr",
         rename = "proxyAddr",
@@ -56,6 +60,20 @@ pub struct AuthConfig {
     pub auth_type: String,
     #[serde(default)]
     pub token: String,
+}
+
+/// One client credential entry (`[[clients]]`).
+///
+/// `token` and `tokenSha256` are mutually exclusive; the digest form keeps a
+/// plaintext secret out of the server config file.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ClientAuth {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default, rename = "tokenSha256", alias = "token_sha256")]
+    pub token_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +381,7 @@ impl Default for ServerConfig {
             https_gw_port: 0,
             root_domain: String::new(),
             auth: AuthConfig::default(),
+            clients: Vec::new(),
             proxy_addr: default_proxy_addr(),
             transport: ServerTransportConfig::default(),
             dashboard: DashboardConfig::default(),
@@ -445,8 +464,40 @@ impl ServerConfig {
         self.log.complete();
     }
 
+    fn validate_clients(&self) -> anyhow::Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        for (i, c) in self.clients.iter().enumerate() {
+            let name = c.name.trim();
+            if name.is_empty() {
+                anyhow::bail!("clients[{i}].name is required");
+            }
+            if !seen.insert(name.to_string()) {
+                anyhow::bail!("duplicate client name '{name}'");
+            }
+            let has_plain = !c.token.trim().is_empty();
+            let has_hash = !c.token_sha256.trim().is_empty();
+            match (has_plain, has_hash) {
+                (true, true) => anyhow::bail!(
+                    "client '{name}': token and tokenSha256 are mutually exclusive"
+                ),
+                (false, false) => {
+                    anyhow::bail!("client '{name}': either token or tokenSha256 is required")
+                }
+                (_, true) => {
+                    let h = c.token_sha256.trim();
+                    if h.len() != 64 || !h.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                        anyhow::bail!("client '{name}': tokenSha256 must be 64 hex characters");
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         self.log.validate()?;
+        self.validate_clients()?;
         let (listen_host, listen_port) = parse_host_port(&self.listen, default_listen_port())
             .with_context(|| format!("invalid listen '{}'", self.listen))?;
 

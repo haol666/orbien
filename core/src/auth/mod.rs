@@ -1,7 +1,9 @@
 mod replay;
+mod table;
 mod token;
 
 pub use replay::ReplayCache;
+pub use table::{ct_eq, AuthTable, TokenValue};
 pub use token::{compute_auth_digest, unix_now_secs, verify_auth_digest, verify_login};
 
 use std::fmt;

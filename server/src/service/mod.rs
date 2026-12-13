@@ -9,7 +9,7 @@ use crate::tunnel::{
 };
 use agent_registry::AgentRegistry;
 use anyhow::{anyhow, Result};
-use orbien_core::auth::ReplayCache;
+use orbien_core::auth::AuthTable;
 use orbien_core::config::ServerConfig;
 use orbien_core::transport;
 use session_table::SessionMap;
@@ -25,7 +25,7 @@ pub struct Service {
     cfg: ServerConfig,
     pub(crate) controls: Arc<Mutex<SessionMap>>,
     pub(crate) agents: Arc<AgentRegistry>,
-    pub(crate) auth_replay: Arc<ReplayCache>,
+    pub(crate) auth: Arc<AuthTable>,
     http_gw: Option<Arc<HttpGw>>,
     https_gw: Option<Arc<HttpsGw>>,
     tls_config: Arc<rustls::ServerConfig>,
@@ -38,8 +38,20 @@ pub struct Service {
 
 impl Service {
     pub fn new(cfg: ServerConfig) -> Result<Self> {
-        if cfg.auth.token.is_empty() {
-            tracing::warn!("auth.token is empty; authentication is disabled");
+        let client_entries: Vec<(String, String, String)> = cfg
+            .clients
+            .iter()
+            .map(|c| (c.name.clone(), c.token.clone(), c.token_sha256.clone()))
+            .collect();
+        let auth = Arc::new(AuthTable::build(&cfg.auth.token, &client_entries)?);
+        if auth.is_empty() {
+            tracing::error!(
+                "no token configured (auth.token empty and no [[clients]]): all client logins will be rejected"
+            );
+        } else if !cfg.auth.token.is_empty() {
+            tracing::warn!(
+                "legacy [auth] token is set: it authenticates as ANY client name; prefer [[clients]] entries"
+            );
         }
         let http_gw = if cfg.http_gw_enabled() {
             Some(Arc::new(HttpGw::new(cfg.http_gw_port)))
@@ -61,7 +73,7 @@ impl Service {
             cfg,
             controls: Arc::new(Mutex::new(HashMap::new())),
             agents: Arc::new(AgentRegistry::new()),
-            auth_replay: Arc::new(ReplayCache::new()),
+            auth,
             http_gw,
             https_gw,
             tls_config,
