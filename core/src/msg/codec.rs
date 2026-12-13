@@ -42,6 +42,8 @@ pub async fn write_msg<W: AsyncWrite + Unpin>(
         Message::Pong(m) => serde_json::to_vec(m)?,
         Message::UdpPacket(m) => serde_json::to_vec(m)?,
         Message::KickOut(m) => serde_json::to_vec(m)?,
+        Message::PolicyReq(m) => serde_json::to_vec(m)?,
+        Message::Policy(m) => serde_json::to_vec(m)?,
     };
 
     writer.write_u8(type_byte).await?;
@@ -73,6 +75,8 @@ pub async fn read_msg<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Message, M
         TYPE_PONG => Message::Pong(serde_json::from_slice(&buf)?),
         TYPE_UDP_PACKET => Message::UdpPacket(serde_json::from_slice(&buf)?),
         TYPE_KICK_OUT => Message::KickOut(serde_json::from_slice(&buf)?),
+        TYPE_POLICY_REQ => Message::PolicyReq(serde_json::from_slice(&buf)?),
+        TYPE_POLICY => Message::Policy(serde_json::from_slice(&buf)?),
         other => return Err(MessageReadError::UnknownType(other)),
     };
     Ok(msg)

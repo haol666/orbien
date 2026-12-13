@@ -2,10 +2,12 @@ use crate::connector::{build_connector, Connector};
 use crate::reload::{ReloadLevel, ReloadOutcome, TunnelChanges};
 use crate::tunnel::TunnelManager;
 use anyhow::{anyhow, Result};
+use chrono::{DateTime, Local};
 use orbien_core::auth;
 use orbien_core::config::{ClientConfig, TunnelConfig};
-use orbien_core::msg::{self, CloseTunnel, Login, Message, NewDataConn, NewTunnel, Ping};
+use orbien_core::msg::{self, CloseTunnel, Login, Message, NewDataConn, NewTunnel, Ping, Policy};
 use orbien_core::transport::DynStream;
+use orbien_core::window::WindowSet;
 use orbien_core::VERSION;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -50,6 +52,7 @@ pub struct ActiveSession {
 pub struct Control {
     cfg: Arc<RwLock<ClientConfig>>,
     session_id: String,
+    policy: StdMutex<Option<Policy>>,
     reader: Mutex<CtrlRead>,
     writer: Mutex<CtrlWrite>,
     tunnels: TunnelManager,
@@ -140,10 +143,16 @@ impl Control {
 
         tracing::info!(session_id = %resp.session_id, "login ok");
 
+        // Authorization policy rides inline on LoginResp (no extra round
+        // trip, no ordering race with server-initiated messages).
+        // Absent (upstream servers) = unrestricted.
+        let policy = resp.policy;
+
         let (reader, writer) = tokio::io::split(stream);
         let ctl = Arc::new(Control {
             cfg: Arc::clone(&cfg),
             session_id: resp.session_id.clone(),
+            policy: StdMutex::new(policy),
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
             tunnels: TunnelManager::from_config(&cfg_snapshot)?,
@@ -184,12 +193,23 @@ impl Control {
                 }
             });
 
+            let sc = Arc::clone(&runner);
+            let sc_cancel = session_cancel.clone();
+            let policy_sched = tokio::spawn(async move {
+                tokio::select! {
+                    _ = sc_cancel.cancelled() => {}
+                    _ = sc.policy_scheduler_loop() => {}
+                }
+            });
+
             let result = runner.clone().reader_loop().await;
             runner.shutdown().await;
             heartbeat.abort();
             timeout_watch.abort();
+            policy_sched.abort();
             let _ = heartbeat.await;
             let _ = timeout_watch.await;
+            let _ = policy_sched.await;
 
             let end = match result {
                 Ok(ReaderEnd::Kicked(reason)) => Ok(SessionEnd::Kicked {
@@ -366,9 +386,120 @@ impl Control {
     async fn register_all_tunnels(&self) -> Result<()> {
         let tunnels = self.cfg.read().await.tunnels.clone();
         for tunnel in &tunnels {
-            self.register_tunnel(tunnel).await?;
+            if let Some(effective) = self.policy_adjusted(tunnel, &Local::now()) {
+                self.register_tunnel(&effective).await?;
+            }
         }
         Ok(())
+    }
+
+    /// Apply the server policy to a configured tunnel:
+    /// - unrestricted / no policy → unchanged;
+    /// - tunnel not listed or disabled → skip (None);
+    /// - outside open window → skip for now (the scheduler registers it when
+    ///   the window opens);
+    /// - policy port overrides the client's remotePort (client config may
+    ///   leave remotePort at 0 and rely on the server).
+    fn policy_adjusted(
+        &self,
+        tunnel: &TunnelConfig,
+        now: &DateTime<Local>,
+    ) -> Option<TunnelConfig> {
+        let policy = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let policy = match policy {
+            None => return Some(tunnel.clone()),
+            Some(p) if p.unrestricted => return Some(tunnel.clone()),
+            Some(p) => p,
+        };
+        let tp = match policy.tunnels.iter().find(|t| t.name == tunnel.name) {
+            None => {
+                tracing::warn!(
+                    name = %tunnel.name,
+                    "tunnel is not in server policy; skipping"
+                );
+                return None;
+            }
+            Some(tp) => tp,
+        };
+        if !tp.enabled {
+            tracing::info!(name = %tunnel.name, "tunnel disabled by server policy; skipping");
+            return None;
+        }
+        if let Ok(window) = WindowSet::from_list(&tp.window) {
+            if !window.is_empty() && !window.contains(now) {
+                tracing::info!(
+                    name = %tunnel.name,
+                    "tunnel outside server open window; will register when window opens"
+                );
+                return None;
+            }
+        }
+        let mut effective = tunnel.clone();
+        if tp.port > 0 {
+            effective.remote_port = tp.port as u16;
+        }
+        if !tp.protocol.is_empty() {
+            effective.protocol = tp.protocol.clone();
+        }
+        Some(effective)
+    }
+
+    /// Best-effort reconcile of tunnel state against policy windows: the
+    /// server sweep is the authority; this loop only improves responsiveness
+    /// (registers tunnels whose window just opened, closes expired ones).
+    async fn policy_scheduler_loop(self: Arc<Self>) {
+        let mut tick = interval(Duration::from_secs(30));
+        tick.tick().await; // first (immediate) tick: initial state handled by register_all
+        loop {
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            tick.tick().await;
+            let now = Local::now();
+            let policy = self
+                .policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let policy = match policy {
+                None => continue,
+                Some(p) if p.unrestricted => continue,
+                Some(p) => p,
+            };
+            let client_open = WindowSet::from_list(&policy.window)
+                .map(|w| policy.enabled && w.contains(&now))
+                .unwrap_or(false);
+            let tunnels = self.cfg.read().await.tunnels.clone();
+            let registered: HashSet<String> = self.tunnels.tunnel_names().into_iter().collect();
+            for tunnel in &tunnels {
+                let desired = client_open
+                    && policy.tunnels.iter().any(|t| {
+                        t.name == tunnel.name
+                            && t.enabled
+                            && WindowSet::from_list(&t.window)
+                                .map(|w| w.is_empty() || w.contains(&now))
+                                .unwrap_or(true)
+                    });
+                let is_registered = registered.contains(&tunnel.name);
+                if desired && !is_registered {
+                    tracing::info!(name = %tunnel.name, "policy window opened; registering");
+                    if let Some(effective) = self.policy_adjusted(tunnel, &now) {
+                        if let Err(e) = self.register_tunnel(&effective).await {
+                            tracing::warn!(name = %tunnel.name, error = %e, "scheduled register failed");
+                        }
+                    }
+                } else if !desired && is_registered {
+                    tracing::info!(name = %tunnel.name, "policy window closed; closing tunnel");
+                    if let Err(e) = self.close_tunnel(&tunnel.name).await {
+                        tracing::warn!(name = %tunnel.name, error = %e, "scheduled close failed");
+                    }
+                }
+            }
+        }
     }
 
     async fn reader_loop(self: Arc<Self>) -> Result<ReaderEnd> {

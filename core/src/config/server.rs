@@ -62,10 +62,12 @@ pub struct AuthConfig {
     pub token: String,
 }
 
-/// One client credential entry (`[[clients]]`).
+/// One client entry (`[[clients]]`): credential + authorization policy.
 ///
 /// `token` and `tokenSha256` are mutually exclusive; the digest form keeps a
-/// plaintext secret out of the server config file.
+/// plaintext secret out of the server config file. Policy defaults are
+/// deny: `enabled = false` and an empty `window` mean "registered but not
+/// open".
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClientAuth {
     #[serde(default)]
@@ -74,6 +76,34 @@ pub struct ClientAuth {
     pub token: String,
     #[serde(default, rename = "tokenSha256", alias = "token_sha256")]
     pub token_sha256: String,
+    /// Client master switch; default false.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Open windows, OR-combined ("Mon-Fri 08:00-20:00", "always", …).
+    /// Empty = never open.
+    #[serde(default)]
+    pub window: Vec<String>,
+    /// Allowed tunnel protocols; empty = no restriction.
+    #[serde(default)]
+    pub protocols: Vec<String>,
+    /// Fixed tunnel table: name → port (+ protocol), enforced on registration.
+    #[serde(default)]
+    pub tunnels: Vec<TunnelRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TunnelRule {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub protocol: String,
+    /// Default false: a listed tunnel still needs explicit enable.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub window: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,9 +507,9 @@ impl ServerConfig {
             let has_plain = !c.token.trim().is_empty();
             let has_hash = !c.token_sha256.trim().is_empty();
             match (has_plain, has_hash) {
-                (true, true) => anyhow::bail!(
-                    "client '{name}': token and tokenSha256 are mutually exclusive"
-                ),
+                (true, true) => {
+                    anyhow::bail!("client '{name}': token and tokenSha256 are mutually exclusive")
+                }
                 (false, false) => {
                     anyhow::bail!("client '{name}': either token or tokenSha256 is required")
                 }
@@ -490,6 +520,44 @@ impl ServerConfig {
                     }
                 }
                 _ => {}
+            }
+            if !c.window.is_empty() {
+                crate::window::WindowSet::from_list(&c.window)
+                    .with_context(|| format!("client '{name}': invalid window"))?;
+            }
+            for p in &c.protocols {
+                match p.as_str() {
+                    "tcp" | "udp" | "http" | "https" => {}
+                    other => anyhow::bail!(
+                        "client '{name}': unsupported protocol '{other}' in protocols"
+                    ),
+                }
+            }
+            let mut tunnel_names = std::collections::HashSet::new();
+            for t in &c.tunnels {
+                if t.name.trim().is_empty() {
+                    anyhow::bail!("client '{name}': tunnel name is required");
+                }
+                if !tunnel_names.insert(t.name.trim().to_string()) {
+                    anyhow::bail!("client '{name}': duplicate tunnel '{}'", t.name);
+                }
+                if t.port == 0 {
+                    anyhow::bail!("client '{name}': tunnel '{}' requires port > 0", t.name);
+                }
+                if !t.protocol.is_empty() {
+                    match t.protocol.as_str() {
+                        "tcp" | "udp" | "http" | "https" => {}
+                        other => anyhow::bail!(
+                            "client '{name}': tunnel '{}' has unsupported protocol '{other}'",
+                            t.name
+                        ),
+                    }
+                }
+                if !t.window.is_empty() {
+                    crate::window::WindowSet::from_list(&t.window).with_context(|| {
+                        format!("client '{name}': tunnel '{}' invalid window", t.name)
+                    })?;
+                }
             }
         }
         Ok(())

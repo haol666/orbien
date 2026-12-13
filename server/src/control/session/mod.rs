@@ -6,8 +6,10 @@ use crate::tunnel::{
     DetachedTunnel, HttpGw, HttpsGw, PortTable, TunnelManager, TunnelOwner, TunnelRegistry,
 };
 use anyhow::Result;
+use chrono::Local;
 use orbien_core::config::ServerConfig;
-use orbien_core::msg::{self, KickOut, Message, Ping, Pong};
+use orbien_core::msg::{self, KickOut, Message, Ping, PolicyReq, Pong};
+use orbien_core::policy::ClientPolicy;
 use orbien_core::transport::DynStream;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -28,6 +30,7 @@ pub struct Control {
     pub session_id: String,
     pub generation: u64,
     pub user: String,
+    pub client_name: String,
     pub agent_id: String,
     pub hostname: String,
     pub os: String,
@@ -35,6 +38,7 @@ pub struct Control {
     pub version: String,
     pub client_ip: String,
     pub connected_at: Instant,
+    policy: Arc<ClientPolicy>,
     cfg: ServerConfig,
     reader: Mutex<CtrlRead>,
     writer: Mutex<CtrlWrite>,
@@ -68,12 +72,14 @@ impl Control {
         http_gw: Option<Arc<HttpGw>>,
         https_gw: Option<Arc<HttpsGw>>,
         user: String,
+        client_name: String,
         agent_id: String,
         hostname: String,
         os: String,
         arch: String,
         version: String,
         client_ip: String,
+        policy: Arc<ClientPolicy>,
         metrics: Arc<MemMetrics>,
         tunnel_registry: Arc<TunnelRegistry>,
         tcp_ports: Arc<PortTable>,
@@ -86,6 +92,7 @@ impl Control {
             session_id,
             generation,
             user,
+            client_name,
             agent_id,
             hostname,
             os,
@@ -93,6 +100,7 @@ impl Control {
             version,
             client_ip,
             connected_at: Instant::now(),
+            policy,
             cfg,
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
@@ -173,6 +181,8 @@ impl Control {
                 version: version.into(),
                 session_id: self.session_id.clone(),
                 error: String::new(),
+                features: vec!["policy".into()],
+                policy: Some(self.policy.to_message()),
             }),
         )
         .await?;
@@ -189,6 +199,8 @@ impl Control {
                 version: version.into(),
                 session_id: String::new(),
                 error: error.into(),
+                features: Vec::new(),
+                policy: None,
             }),
         )
         .await?;
@@ -292,6 +304,7 @@ impl Control {
                 Message::NewTunnel(np) => self.handle_new_tunnel(np).await?,
                 Message::CloseTunnel(cp) => self.handle_close_tunnel(cp).await?,
                 Message::Ping(p) => self.handle_ping(p).await?,
+                Message::PolicyReq(p) => self.handle_policy_req(p).await?,
                 other => {
                     tracing::warn!(ty = other.type_byte(), "ignored control message");
                 }
@@ -415,6 +428,52 @@ impl Control {
         let mut writer = self.writer.lock().await;
         msg::write_msg(&mut *writer, &Message::Pong(Pong::default())).await?;
         Ok(())
+    }
+
+    /// Deliver this client's authorization policy over the control stream
+    /// (on-demand; the primary delivery is inline in LoginResp).
+    async fn handle_policy_req(&self, _p: PolicyReq) -> Result<()> {
+        let policy = self.policy.to_message();
+        let mut writer = self.writer.lock().await;
+        msg::write_msg(&mut *writer, &Message::Policy(policy)).await?;
+        Ok(())
+    }
+
+    /// Periodic sweep: close tunnels whose policy window has ended.
+    /// Authoritative enforcement — the client-side scheduler is best-effort.
+    pub async fn enforce_windows(&self, now: &chrono::DateTime<Local>) {
+        if self.policy.unrestricted {
+            return;
+        }
+        if self.policy.client_open_at(now) {
+            let names = self.tunnels.lock().await.tunnel_names();
+            for name in names {
+                if let Err(reason) = self.policy.allows_tunnel_at(&name, now) {
+                    tracing::info!(
+                        tunnel = %name,
+                        session_id = %self.session_id,
+                        %reason,
+                        "closing tunnel outside policy"
+                    );
+                    self.handle_close_tunnel(orbien_core::msg::CloseTunnel { tunnel_name: name })
+                        .await
+                        .ok();
+                }
+            }
+        } else {
+            let names = self.tunnels.lock().await.tunnel_names();
+            if !names.is_empty() {
+                tracing::info!(
+                    session_id = %self.session_id,
+                    "client outside open window: closing all tunnels"
+                );
+                for name in names {
+                    self.handle_close_tunnel(orbien_core::msg::CloseTunnel { tunnel_name: name })
+                        .await
+                        .ok();
+                }
+            }
+        }
     }
 }
 

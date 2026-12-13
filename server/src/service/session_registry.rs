@@ -36,6 +36,8 @@ impl Service {
                         version: VERSION.into(),
                         session_id: String::new(),
                         error: "authorization failed".into(),
+                        features: Vec::new(),
+                        policy: None,
                     }),
                 )
                 .await;
@@ -73,6 +75,12 @@ impl Service {
         let client_ip = peer.ip().to_string();
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
 
+        let policy = self
+            .policies
+            .get(&client_name)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(orbien_core::policy::ClientPolicy::unrestricted()));
+
         let control = Control::new(
             session_id.clone(),
             generation,
@@ -82,12 +90,14 @@ impl Service {
             self.http_gw.clone(),
             self.https_gw.clone(),
             user.clone(),
+            client_name.clone(),
             agent_id.clone(),
             login.hostname.clone(),
             login.os.clone(),
             login.arch.clone(),
             login.version.clone(),
             client_ip,
+            policy,
             Arc::clone(&self.metrics),
             Arc::clone(&self.tunnel_registry),
             Arc::clone(&self.tcp_ports),
@@ -206,6 +216,8 @@ async fn reject_login(mut stream: DynStream, error: &str) -> Result<()> {
             version: VERSION.into(),
             session_id: String::new(),
             error: error.into(),
+            features: Vec::new(),
+            policy: None,
         }),
     )
     .await;

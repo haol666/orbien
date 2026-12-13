@@ -4,6 +4,7 @@ use crate::tunnel::{
     TunnelOwner, UdpTunnel,
 };
 use anyhow::{anyhow, Result};
+use chrono::Local;
 use orbien_core::limit::BandwidthLimiter;
 use orbien_core::msg::{self, CloseTunnel, Message, NewTunnel, NewTunnelResp};
 use std::sync::Arc;
@@ -52,6 +53,21 @@ impl Control {
     async fn register_tunnel(self: &Arc<Self>, np: &NewTunnel) -> Result<String> {
         if self.is_closed() {
             return Err(anyhow!("control session is closed"));
+        }
+        if let Err(reason) = self.policy.check_registration(
+            &np.tunnel_name,
+            &np.protocol,
+            np.remote_port.max(0) as u16,
+            &Local::now(),
+        ) {
+            tracing::warn!(
+                tunnel = %np.tunnel_name,
+                session_id = %self.session_id,
+                client = %self.client_name,
+                %reason,
+                "tunnel rejected by policy"
+            );
+            return Err(anyhow!(reason));
         }
         match np.protocol.as_str() {
             "tcp" => self.register_tcp_tunnel(np).await,

@@ -472,11 +472,14 @@ impl ClientConfig {
             match proto.as_str() {
                 "tcp" | "udp" => {
                     if t.remote_port == 0 {
-                        return Err(anyhow!(
-                            "tunnel `{}` remotePort is required for {}",
-                            t.name,
-                            proto
-                        ));
+                        // remotePort may stay 0 when the port is delivered by
+                        // the server policy (fork extension); registration-
+                        // time validation (after the policy override) still
+                        // rejects tunnels that end up without a port.
+                        tracing::debug!(
+                            "tunnel `{}` has remotePort 0; expecting a server policy port",
+                            t.name
+                        );
                     }
                     if t.requires_local_service() {
                         let _ = t.service_host_port()?;

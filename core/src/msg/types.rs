@@ -13,6 +13,8 @@ pub const TYPE_PING: u8 = b'G';
 pub const TYPE_PONG: u8 = b'g';
 pub const TYPE_UDP_PACKET: u8 = b'D';
 pub const TYPE_KICK_OUT: u8 = b'E';
+pub const TYPE_POLICY_REQ: u8 = b'P';
+pub const TYPE_POLICY: u8 = b'p';
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Login {
@@ -48,6 +50,13 @@ pub struct LoginResp {
     pub session_id: String,
     #[serde(default)]
     pub error: String,
+    /// Server capability flags (e.g. "policy"). Absent on upstream servers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// Authorization policy for this client, delivered inline at login.
+    /// Absent (None) on upstream servers = unrestricted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<Policy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +157,39 @@ pub struct KickOut {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PolicyReq {}
+
+/// Server-side authorization policy delivered to a client over the
+/// authenticated control stream. Contains permissions only — never local
+/// service targets.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Policy {
+    /// true for legacy `[auth] token` logins: no restrictions.
+    #[serde(default)]
+    pub unrestricted: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub window: Vec<String>,
+    #[serde(default)]
+    pub tunnels: Vec<PolicyTunnel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PolicyTunnel {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub port: i32,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub window: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct UdpSocketAddr {
     pub ip: String,
@@ -221,6 +263,8 @@ pub enum Message {
     Pong(Pong),
     UdpPacket(UdpPacket),
     KickOut(KickOut),
+    PolicyReq(PolicyReq),
+    Policy(Policy),
 }
 
 impl Message {
@@ -238,6 +282,8 @@ impl Message {
             Self::Pong(_) => TYPE_PONG,
             Self::UdpPacket(_) => TYPE_UDP_PACKET,
             Self::KickOut(_) => TYPE_KICK_OUT,
+            Self::PolicyReq(_) => TYPE_POLICY_REQ,
+            Self::Policy(_) => TYPE_POLICY,
         }
     }
 }

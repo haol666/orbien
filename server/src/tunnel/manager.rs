@@ -57,6 +57,10 @@ impl TunnelManager {
         }
     }
 
+    pub fn tunnel_names(&self) -> Vec<String> {
+        self.tunnels.keys().cloned().collect()
+    }
+
     pub fn insert(
         &mut self,
         name: String,

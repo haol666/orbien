@@ -9,8 +9,10 @@ use crate::tunnel::{
 };
 use agent_registry::AgentRegistry;
 use anyhow::{anyhow, Result};
+use chrono::Local;
 use orbien_core::auth::AuthTable;
 use orbien_core::config::ServerConfig;
+use orbien_core::policy::ClientPolicy;
 use orbien_core::transport;
 use session_table::SessionMap;
 use std::collections::HashMap;
@@ -26,6 +28,7 @@ pub struct Service {
     pub(crate) controls: Arc<Mutex<SessionMap>>,
     pub(crate) agents: Arc<AgentRegistry>,
     pub(crate) auth: Arc<AuthTable>,
+    pub(crate) policies: HashMap<String, Arc<ClientPolicy>>,
     http_gw: Option<Arc<HttpGw>>,
     https_gw: Option<Arc<HttpsGw>>,
     tls_config: Arc<rustls::ServerConfig>,
@@ -43,6 +46,11 @@ impl Service {
             .iter()
             .map(|c| (c.name.clone(), c.token.clone(), c.token_sha256.clone()))
             .collect();
+        let mut policies = HashMap::new();
+        for c in &cfg.clients {
+            let policy = ClientPolicy::from_config(c)?;
+            policies.insert(c.name.trim().to_string(), Arc::new(policy));
+        }
         let auth = Arc::new(AuthTable::build(&cfg.auth.token, &client_entries)?);
         if auth.is_empty() {
             tracing::error!(
@@ -74,6 +82,7 @@ impl Service {
             controls: Arc::new(Mutex::new(HashMap::new())),
             agents: Arc::new(AgentRegistry::new()),
             auth,
+            policies,
             http_gw,
             https_gw,
             tls_config,
@@ -169,6 +178,13 @@ impl Service {
         }
 
         let svc = Arc::clone(&this);
+        // Policy window sweep
+        set.spawn(async move {
+            policy_sweep(svc).await;
+            Ok::<(), anyhow::Error>(())
+        });
+
+        let svc = Arc::clone(&this);
         // TCP
         set.spawn(async move { svc.run_tcp(tcp_listener).await });
 
@@ -235,5 +251,23 @@ impl Service {
 
         self.agents.release(session_id, generation, tunnel_count);
         Ok(())
+    }
+}
+
+/// Periodic enforcement of policy windows: closes tunnels whose client-level
+/// or tunnel-level open window has ended. The client-side scheduler is
+/// best-effort; this sweep is the authority.
+async fn policy_sweep(svc: Arc<Service>) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+    loop {
+        tick.tick().await;
+        let now = Local::now();
+        let controls: Vec<Arc<crate::control::Control>> = {
+            let map = svc.controls.lock().await;
+            map.values().map(|e| Arc::clone(&e.control)).collect()
+        };
+        for control in controls {
+            control.enforce_windows(&now).await;
+        }
     }
 }
