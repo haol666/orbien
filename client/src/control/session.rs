@@ -104,6 +104,9 @@ impl Control {
             "control stream opened"
         );
 
+        // Send both credentials: `token` for v3.11+ servers, the v3.10.0
+        // HMAC digest for older ones, so an old server keeps accepting us.
+        let login_ts = now_secs();
         let login = Login {
             version: VERSION.into(),
             hostname: hostname(),
@@ -111,9 +114,9 @@ impl Control {
             arch: std::env::consts::ARCH.into(),
             user: cfg_snapshot.user.clone(),
             agent_id: cfg_snapshot.agent_id.clone(),
-            auth_digest: String::new(),
+            auth_digest: auth::compute_auth_digest(&cfg_snapshot.auth.token, login_ts),
             token: cfg_snapshot.auth.token.clone(),
-            timestamp: 0,
+            timestamp: login_ts,
             session_id: previous_session_id,
             pool_count: cfg_snapshot.transport.pool_count,
         };
@@ -707,13 +710,14 @@ impl Control {
             let cfg = self.cfg.read().await;
             (self.session_id.clone(), cfg.auth.token.clone())
         };
+        let ts = now_secs();
         msg::write_msg(
             &mut data,
             &Message::NewDataConn(NewDataConn {
                 session_id,
-                auth_digest: String::new(),
+                auth_digest: auth::compute_auth_digest(&token, ts),
                 token,
-                timestamp: 0,
+                timestamp: ts,
             }),
         )
         .await?;

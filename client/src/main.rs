@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(
     name = "orbien",
+    version,
     about = "orbien client",
     after_help = "Examples:\n  \
         orbien -c conf/orbien.toml\n  \

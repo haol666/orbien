@@ -23,6 +23,16 @@ use std::time::Duration;
 
 const MAX_ARTIFACT_BYTES: usize = 96 * 1024 * 1024;
 
+/// Current build version. `ORBIEN_VERSION_OVERRIDE` exists only so upgrade
+/// paths can be exercised in tests; it is dropped from the respawned child.
+pub fn current_version() -> String {
+    std::env::var("ORBIEN_VERSION_OVERRIDE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| orbien_core::VERSION.to_string())
+}
+
 fn env_truthy(name: &str) -> bool {
     match std::env::var(name) {
         Ok(v) => {
@@ -41,7 +51,8 @@ pub async fn maybe_upgrade(cfg: &ClientConfig, resp: &LoginResp) -> Result<bool>
     let Some(info) = resp.update.clone() else {
         return Ok(false);
     };
-    if !version::is_newer(&info.version, orbien_core::VERSION) {
+    let current = current_version();
+    if !version::is_newer(&info.version, &current) {
         return Ok(false);
     }
     if !cfg.update.auto && !info.required {
@@ -57,7 +68,7 @@ pub async fn maybe_upgrade(cfg: &ClientConfig, resp: &LoginResp) -> Result<bool>
     }
 
     tracing::info!(
-        from = orbien_core::VERSION,
+        from = %current,
         to = %info.version,
         url = %info.url,
         "self-upgrade starting (before tunnels are opened)"
@@ -123,13 +134,23 @@ fn apply(cfg: &ClientConfig, info: &UpdateInfo) -> Result<()> {
         .output()
         .with_context(|| format!("run {} --version", staged.display()))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || !text.contains(info.version.trim()) {
-        let _ = std::fs::remove_file(&staged);
-        bail!(
-            "new binary failed self-check: status={:?} output={}",
-            out.status.code(),
-            text.trim()
-        );
+    let version_ok = out.status.success() && text.contains(info.version.trim());
+    if !version_ok {
+        // Older builds may not implement --version; fall back to `-h`.
+        let help = std::process::Command::new(&staged).arg("-h").output();
+        let usage_ok = help
+            .as_ref()
+            .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("orbien"))
+            .unwrap_or(false);
+        if !usage_ok {
+            let _ = std::fs::remove_file(&staged);
+            bail!(
+                "new binary failed self-check: status={:?} output={}",
+                out.status.code(),
+                text.trim()
+            );
+        }
+        tracing::warn!("new binary does not report --version; authenticated by sha256 only");
     }
 
     // Keep a rollback copy, then atomically swap.
@@ -155,7 +176,8 @@ fn apply(cfg: &ClientConfig, info: &UpdateInfo) -> Result<()> {
 
     // Hand over to the new binary with the same arguments, then exit.
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(std::env::args_os().skip(1));
+    cmd.args(std::env::args_os().skip(1))
+        .env_remove("ORBIEN_VERSION_OVERRIDE");
     match cmd.spawn() {
         Ok(_) => {
             // Give the child a moment to bind/log before we exit.
