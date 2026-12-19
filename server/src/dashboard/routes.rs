@@ -632,8 +632,19 @@ async fn update_policy(
                     &format!("rebuild identity failed: {e}"),
                 );
             }
-            tracing::info!(client = %name, "policy updated from dashboard");
-            Json(ApiResponse::ok(item_dto(&client, true))).into_response()
+            let disabled_now = !client.enabled;
+            let reason = if disabled_now {
+                "client disabled by policy"
+            } else {
+                "policy updated, please reconnect"
+            };
+            let kicked = svc.kick_by_client(&name, reason).await;
+            tracing::info!(client = %name, kicked, "policy updated from dashboard");
+            Json(ApiResponse::ok(serde_json::json!({
+                "item": item_dto(&client, true),
+                "kicked": kicked,
+            })))
+            .into_response()
         }
         Err(e) => err_json(
             StatusCode::INTERNAL_SERVER_ERROR,
