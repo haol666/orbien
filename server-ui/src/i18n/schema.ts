@@ -4,6 +4,7 @@ export interface MessageSchema {
         monitor: string
         tunnels: string
         clients: string
+        tokens: string
     }
     actions: {
         themeToLight: string

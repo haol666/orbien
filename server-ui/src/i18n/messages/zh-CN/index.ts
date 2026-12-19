@@ -6,6 +6,7 @@ const zhCN: MessageSchema = {
         monitor: '监控',
         tunnels: '隧道',
         clients: '客户端',
+        tokens: '令牌管理',
     },
     actions: {
         themeToLight: '切换到白天主题',

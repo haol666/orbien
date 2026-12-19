@@ -6,6 +6,7 @@ const enUS: MessageSchema = {
         monitor: 'Monitor',
         tunnels: 'Tunnels',
         clients: 'Clients',
+        tokens: 'Tokens',
     },
     actions: {
         themeToLight: 'Switch to light theme',

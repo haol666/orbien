@@ -109,6 +109,7 @@ async function onKick(sessionId: string, evt: Event) {
         <span>{{ filterLabel(key) }}</span>
         <em>{{ statusCounts[key] }}</em>
       </button>
+      <a class="admin-link" href="/clients.html">+ {{ t('nav.tokens') }}</a>
     </div>
 
     <div v-if="!store.clients.length" class="empty-card">
@@ -197,6 +198,21 @@ async function onKick(sessionId: string, evt: Event) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
+}
+
+.admin-link {
+  margin-left: auto;
+  align-self: center;
+  padding: 0.35rem 0.9rem;
+  border-radius: 999px;
+  background: var(--accent, #2563eb);
+  color: #fff;
+  font-size: 0.82rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.admin-link:hover {
+  opacity: 0.88;
 }
 
 .filter-chip {

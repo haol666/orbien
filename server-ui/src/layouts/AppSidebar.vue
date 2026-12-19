@@ -8,6 +8,7 @@ import shareIcon from '@/assets/icon/share.svg?raw'
 import userIcon from '@/assets/icon/user.svg?raw'
 import arrowLeftIcon from '@/assets/icon/arrow-left.svg?raw'
 import arrowRightIcon from '@/assets/icon/arrow-right.svg?raw'
+import usersIcon from '@/assets/icon/users.svg?raw'
 
 const { t } = useLocale()
 const route = useRoute()
@@ -63,6 +64,15 @@ function onNavigate() {
         />
         <span v-show="!desktopCollapsed" class="side-label">{{ t(`nav.${item.labelKey}`) }}</span>
       </RouterLink>
+      <a
+        href="/clients.html"
+        class="side-link"
+        :title="t('nav.tokens')"
+        @click="onNavigate"
+      >
+        <span class="side-icon" aria-hidden="true" v-html="usersIcon"/>
+        <span v-show="!desktopCollapsed" class="side-label">{{ t('nav.tokens') }}</span>
+      </a>
     </nav>
 
     <button
