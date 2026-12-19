@@ -209,7 +209,9 @@ pub fn render_client_config(
             out.push_str(&format!("remotePort = {}\n\n", t.port));
         }
     }
-    out.push_str("[log]\nfile = \"/var/log/orbien/orbien.log\"\nlevel = \"info\"\nmaxDays = 7\n\n");
+    out.push_str(&format!(
+        "[log]\nfile = \"orbien.log\"\nlevel = \"info\"\nmaxDays = 7\n\n"
+    ));
     out.push_str("[update]\nauto = true\n");
     out
 }

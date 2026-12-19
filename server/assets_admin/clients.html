@@ -118,6 +118,7 @@ textarea{width:100%;height:320px;font-family:'Cascadia Code',Consolas,monospace;
       </div>
     </div>
     <textarea id="m-config" readonly></textarea>
+    <p style="font-size:12.5px;color:#d97706;margin-top:8px">下发前必改：把配置中每条隧道的 <code>service = "127.0.0.1:22"</code>（TODO 注释处）改成这台机器实际提供服务的地址与端口，其余原样可用。</p>
     <div style="margin-top:12px;text-align:right">
       <button class="btn-s" onclick="copyText(document.getElementById('m-config').value)">复制全部</button>
       <button class="btn-p" onclick="downloadConfig()">下载 orbien.toml</button>
