@@ -207,7 +207,7 @@ function toggleClient(name, enabled) {
 }
 
 function rotateToken(name) {
-  if (!confirm('重置 ' + name + ' 的 Token？该机换用新 Token 前将无法重新登录（已连着的会话不受影响）。')) return;
+  if (!confirm('重置 ' + name + ' 的 Token？该机会被立即踢下线，需换用新 Token 后才能重新登录。')) return;
   api('POST', '/api/v1/policies/' + name + '/token').then(j => {
     showToken(j.token, '新 Token —— 只展示这一次，请立即下发给该机：', name);
     load();
@@ -215,7 +215,7 @@ function rotateToken(name) {
 }
 
 function removeClient(name) {
-  if (!confirm('删除 ' + name + '？该机下次登录将被拒绝（在线会话直到断开为止不受影响）。')) return;
+  if (!confirm('删除 ' + name + '？该机会被立即踢下线，之后无法再登录。')) return;
   api('DELETE', '/api/v1/policies/' + name).then(load).catch(e => alert('删除失败：' + e.message));
 }
 

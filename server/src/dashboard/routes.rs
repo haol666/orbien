@@ -681,7 +681,10 @@ async fn rotate_token(State(state): State<Arc<DashState>>, Path(name): Path<Stri
                     &format!("rebuild identity failed: {e}"),
                 );
             }
-            tracing::warn!(client = %name, "token rotated; existing sessions keep working until reconnect");
+            let kicked = svc
+                .kick_by_client(&name, "token rotated by administrator")
+                .await;
+            tracing::warn!(client = %name, kicked, "token rotated from dashboard");
             Json(serde_json::json!({
                 "code": 200, "msg": "success", "token": token,
             }))
@@ -719,7 +722,10 @@ async fn delete_policy(State(state): State<Arc<DashState>>, Path(name): Path<Str
                     &format!("rebuild identity failed: {e}"),
                 );
             }
-            tracing::warn!(client = %name, "client removed from dashboard; its next login will be rejected");
+            let kicked = svc
+                .kick_by_client(&name, "client removed by administrator")
+                .await;
+            tracing::warn!(client = %name, kicked, "client removed from dashboard; its next login will be rejected");
             Json(ApiResponse::ok(serde_json::json!({ "removed": name }))).into_response()
         }
         Ok(false) => err_json(StatusCode::NOT_FOUND, "unknown client"),

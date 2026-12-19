@@ -281,6 +281,26 @@ impl Service {
         &self.metrics
     }
 
+    /// Kick every online session belonging to `client_name` (policy changed
+    /// from the dashboard). The client reconnects within seconds and picks
+    /// up the new policy/token — or gets rejected if the token is gone.
+    pub async fn kick_by_client(&self, client_name: &str, reason: &str) -> usize {
+        let mut hit = 0;
+        let targets: Vec<Arc<crate::control::Control>> = {
+            let map = self.controls.lock().await;
+            map.values()
+                .filter(|e| e.control.client_name == client_name)
+                .map(|e| Arc::clone(&e.control))
+                .collect()
+        };
+        for control in targets {
+            tracing::warn!(client = %client_name, session_id = %control.session_id, %reason, "kicking client sessions after policy change");
+            control.kick(reason).await;
+            hit += 1;
+        }
+        hit
+    }
+
     pub async fn kick_client(&self, session_id: &str) -> Result<()> {
         let (gate, control) = {
             let map = self.controls.lock().await;
