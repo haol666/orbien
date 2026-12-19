@@ -25,9 +25,9 @@ impl Service {
         // HMAC `auth_digest` keyed by the legacy `[auth] token`; accept that
         // path so an in-place upgrade never breaks a live tunnel.
         let client_name = if !login.token.is_empty() {
-            self.auth.verify(&login.user, &login.token)
+            self.auth.read().unwrap().verify(&login.user, &login.token)
         } else if !login.auth_digest.is_empty() {
-            match self.auth.legacy_token() {
+            match self.auth.read().unwrap().legacy_token() {
                 Some(legacy) => match orbien_core::auth::verify_login(
                     legacy,
                     &login.auth_digest,
@@ -110,6 +110,8 @@ impl Service {
 
         let policy = self
             .policies
+            .read()
+            .unwrap()
             .get(&client_name)
             .cloned()
             .unwrap_or_else(|| Arc::new(orbien_core::policy::ClientPolicy::unrestricted()));
@@ -243,26 +245,26 @@ impl Service {
                 ))
             }
         };
-        let authenticated = if !nw.token.is_empty() {
-            self.auth.verify(&control.user, &nw.token).is_some()
-        } else if !nw.auth_digest.is_empty() {
-            // v3.10.0 client: digest keyed by the legacy [auth] token.
-            self.auth
-                .legacy_token()
-                .map(|legacy| {
-                    orbien_core::auth::verify_auth_digest(
-                        legacy,
-                        &nw.auth_digest,
-                        nw.timestamp,
-                        orbien_core::auth::unix_now_secs(),
-                        None,
-                    )
-                    .is_ok()
-                })
-                .unwrap_or(false)
-        } else {
-            false
+        let (token_ok, digest_ok) = {
+            let auth = self.auth.read().unwrap();
+            let token_ok = !nw.token.is_empty() && auth.verify(&control.user, &nw.token).is_some();
+            let digest_ok = !nw.auth_digest.is_empty()
+                && auth
+                    .legacy_token()
+                    .map(|legacy| {
+                        orbien_core::auth::verify_auth_digest(
+                            legacy,
+                            &nw.auth_digest,
+                            nw.timestamp,
+                            orbien_core::auth::unix_now_secs(),
+                            None,
+                        )
+                        .is_ok()
+                    })
+                    .unwrap_or(false);
+            (token_ok, digest_ok)
         };
+        let authenticated = token_ok || digest_ok;
         if !authenticated {
             tracing::warn!(
                 session_id = %nw.session_id,

@@ -9,16 +9,23 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
+use orbien_core::config::{ClientAuth, TunnelRule};
 use orbien_core::VERSION;
 use rust_embed::Embed;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 #[derive(Embed)]
 #[folder = "assets/"]
 struct Assets;
+
+/// Dashboard-managed pages (token/policy admin) — kept in a separate folder
+/// so the npm-built SPA in `assets/` never clobbers them.
+#[derive(Embed)]
+#[folder = "assets_admin/"]
+struct AdminAssets;
 pub fn router(state: Arc<DashState>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -31,6 +38,15 @@ pub fn router(state: Arc<DashState>) -> Router {
         .route("/api/v1/clients/{session_id}/kick", post(kick_client))
         .route("/api/v1/tunnels", get(list_tunnels))
         .route("/api/v1/tunnels/{name}/traffic", get(tunnel_traffic))
+        .route("/api/v1/policies", get(list_policies).post(create_policy))
+        .route(
+            "/api/v1/policies/{name}",
+            put(update_policy).delete(delete_policy),
+        )
+        .route("/api/v1/policies/{name}/token", post(rotate_token))
+        .route("/api/v1/policies/{name}/config", get(policy_client_config))
+        .route("/clients", get(admin_page))
+        .route("/clients.html", get(admin_page))
         .route("/{*path}", get(static_file))
         .with_state(state)
 }
@@ -340,4 +356,430 @@ fn content_type(path: &str) -> &'static str {
 
 fn bytes_response(content_type: &'static str, body: Vec<u8>) -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], body).into_response()
+}
+
+// ================= policy / token management =================
+
+#[derive(Serialize, Clone)]
+struct PolicyTunnelDto {
+    name: String,
+    port: u16,
+    protocol: String,
+    enabled: bool,
+    window: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct PolicyItemDto {
+    name: String,
+    enabled: bool,
+    window: Vec<String>,
+    protocols: Vec<String>,
+    tunnels: Vec<PolicyTunnelDto>,
+    /// true = managed from this dashboard (writable)
+    managed: bool,
+    /// first chars of the plaintext token, for recognition only
+    token_preview: String,
+}
+
+fn tunnel_dto(t: &TunnelRule) -> PolicyTunnelDto {
+    PolicyTunnelDto {
+        name: t.name.clone(),
+        port: t.port,
+        protocol: t.protocol.clone(),
+        enabled: t.enabled,
+        window: t.window.clone(),
+    }
+}
+
+fn item_dto(c: &ClientAuth, managed: bool) -> PolicyItemDto {
+    let tok = c.token.trim();
+    let preview = if tok.len() > 8 {
+        format!("{}…", &tok[..8])
+    } else if !tok.is_empty() {
+        tok.to_string()
+    } else {
+        "(sha256)".to_string()
+    };
+    PolicyItemDto {
+        name: c.name.clone(),
+        enabled: c.enabled,
+        window: c.window.clone(),
+        protocols: c.protocols.clone(),
+        tunnels: c.tunnels.iter().map(tunnel_dto).collect(),
+        managed,
+        token_preview: preview,
+    }
+}
+
+fn merged_static_and_managed(svc: &crate::service::Service) -> Vec<ClientAuth> {
+    let mut v = svc.cfg().clients.clone();
+    if let Some(st) = &svc.store {
+        let s = st.lock().unwrap();
+        v.extend(s.entries().iter().cloned());
+    }
+    v
+}
+
+async fn admin_page() -> Response {
+    match AdminAssets::get("clients.html") {
+        Some(f) => bytes_response("text/html; charset=utf-8", f.data.into_owned()),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn list_policies(State(state): State<Arc<DashState>>) -> Response {
+    let svc = &state.svc;
+    let mut items: Vec<PolicyItemDto> = svc
+        .cfg()
+        .clients
+        .iter()
+        .map(|c| item_dto(c, false))
+        .collect();
+    if let Some(st) = &svc.store {
+        let s = st.lock().unwrap();
+        items.extend(s.entries().iter().map(|c| item_dto(c, true)));
+    }
+    let managed_enabled = svc.store.is_some();
+    Json(ApiResponse::ok(serde_json::json!({
+        "items": items,
+        "managedEnabled": managed_enabled,
+    })))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct PolicyBody {
+    name: String,
+    enabled: bool,
+    window: Vec<String>,
+    protocols: Vec<String>,
+    token: Option<String>,
+    tunnels: Vec<PolicyTunnelBody>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct PolicyTunnelBody {
+    name: String,
+    port: u16,
+    protocol: String,
+    enabled: bool,
+    window: Vec<String>,
+}
+
+fn body_to_client_auth(b: &PolicyBody, token: String) -> ClientAuth {
+    ClientAuth {
+        name: b.name.trim().to_string(),
+        token,
+        token_sha256: String::new(),
+        enabled: b.enabled,
+        window: if b.window.is_empty() {
+            vec!["always".into()]
+        } else {
+            b.window.clone()
+        },
+        protocols: b.protocols.clone(),
+        tunnels: b
+            .tunnels
+            .iter()
+            .map(|t| TunnelRule {
+                name: t.name.trim().to_string(),
+                port: t.port,
+                protocol: if t.protocol.trim().is_empty() {
+                    "tcp".into()
+                } else {
+                    t.protocol.trim().to_ascii_lowercase()
+                },
+                enabled: t.enabled,
+                window: if t.window.is_empty() {
+                    vec!["always".into()]
+                } else {
+                    t.window.clone()
+                },
+            })
+            .collect(),
+    }
+}
+
+fn err_json(status: StatusCode, msg: &str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "code": status.as_u16() as i32, "msg": msg })),
+    )
+        .into_response()
+}
+
+fn store_guard(svc: &crate::service::Service) -> Result<(), Response> {
+    if svc.store.is_none() {
+        Err(err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "[policy].store not configured on this server — set it to a writable path (e.g. /data/clients.json) and mount the directory read-write",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+async fn create_policy(
+    State(state): State<Arc<DashState>>,
+    Json(body): Json<PolicyBody>,
+) -> Response {
+    let svc = &state.svc;
+    if let Err(r) = store_guard(svc) {
+        return r;
+    }
+    let name = body.name.trim().to_string();
+    if svc.cfg().clients.iter().any(|c| c.name == name) {
+        return err_json(
+            StatusCode::CONFLICT,
+            "name already exists in static server.toml clients",
+        );
+    }
+    let token = match &body.token {
+        Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => crate::service::generate_token(),
+    };
+    let client = body_to_client_auth(&body, token.clone());
+    let others = merged_static_and_managed(svc);
+    if let Err(e) = crate::service::validate_entry(&client, &others) {
+        return err_json(StatusCode::BAD_REQUEST, &format!("{e}"));
+    }
+    let result = {
+        if let Some(st) = &svc.store {
+            let mut s = st.lock().unwrap();
+            s.upsert(client.clone())
+        } else {
+            unreachable!()
+        }
+    };
+    match result {
+        Ok(()) => {
+            if let Err(e) = svc.rebuild_identity() {
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("rebuild identity failed: {e}"),
+                );
+            }
+            tracing::info!(client = %name, "policy created from dashboard");
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "code": 201, "msg": "success",
+                    "token": token,
+                    "item": item_dto(&client, true),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("persist failed: {e}"),
+        ),
+    }
+}
+
+async fn update_policy(
+    State(state): State<Arc<DashState>>,
+    Path(name): Path<String>,
+    Json(body): Json<PolicyBody>,
+) -> Response {
+    let svc = &state.svc;
+    if let Err(r) = store_guard(svc) {
+        return r;
+    }
+    if svc.cfg().clients.iter().any(|c| c.name == name) {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "static server.toml clients are read-only; edit the config on the server",
+        );
+    }
+    // keep existing token; body.name (if any) must match the path
+    let existing = {
+        match &svc.store {
+            Some(st) => match st.lock().unwrap().get(&name) {
+                Some(c) => c.clone(),
+                None => return err_json(StatusCode::NOT_FOUND, "unknown client"),
+            },
+            None => return err_json(StatusCode::SERVICE_UNAVAILABLE, "store disabled"),
+        }
+    };
+    let token = existing.token.clone();
+    let mut body = body;
+    body.name = name.clone();
+    let client = body_to_client_auth(&body, token);
+    let others: Vec<ClientAuth> = merged_static_and_managed(svc)
+        .into_iter()
+        .filter(|c| c.name != name)
+        .collect();
+    if let Err(e) = crate::service::validate_entry(&client, &others) {
+        return err_json(StatusCode::BAD_REQUEST, &format!("{e}"));
+    }
+    let result = {
+        if let Some(st) = &svc.store {
+            let mut s = st.lock().unwrap();
+            s.upsert(client.clone())
+        } else {
+            unreachable!()
+        }
+    };
+    match result {
+        Ok(()) => {
+            if let Err(e) = svc.rebuild_identity() {
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("rebuild identity failed: {e}"),
+                );
+            }
+            tracing::info!(client = %name, "policy updated from dashboard");
+            Json(ApiResponse::ok(item_dto(&client, true))).into_response()
+        }
+        Err(e) => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("persist failed: {e}"),
+        ),
+    }
+}
+
+async fn rotate_token(State(state): State<Arc<DashState>>, Path(name): Path<String>) -> Response {
+    let svc = &state.svc;
+    if let Err(r) = store_guard(svc) {
+        return r;
+    }
+    if svc.cfg().clients.iter().any(|c| c.name == name) {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "static server.toml clients are read-only",
+        );
+    }
+    let mut client = {
+        match &svc.store {
+            Some(st) => match st.lock().unwrap().get(&name) {
+                Some(c) => c.clone(),
+                None => return err_json(StatusCode::NOT_FOUND, "unknown client"),
+            },
+            None => return err_json(StatusCode::SERVICE_UNAVAILABLE, "store disabled"),
+        }
+    };
+    let token = crate::service::generate_token();
+    client.token = token.clone();
+    client.token_sha256 = String::new();
+    let result = {
+        if let Some(st) = &svc.store {
+            let mut s = st.lock().unwrap();
+            s.upsert(client.clone())
+        } else {
+            unreachable!()
+        }
+    };
+    match result {
+        Ok(()) => {
+            if let Err(e) = svc.rebuild_identity() {
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("rebuild identity failed: {e}"),
+                );
+            }
+            tracing::warn!(client = %name, "token rotated; existing sessions keep working until reconnect");
+            Json(serde_json::json!({
+                "code": 200, "msg": "success", "token": token,
+            }))
+            .into_response()
+        }
+        Err(e) => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("persist failed: {e}"),
+        ),
+    }
+}
+
+async fn delete_policy(State(state): State<Arc<DashState>>, Path(name): Path<String>) -> Response {
+    let svc = &state.svc;
+    if let Err(r) = store_guard(svc) {
+        return r;
+    }
+    if svc.cfg().clients.iter().any(|c| c.name == name) {
+        return err_json(
+            StatusCode::FORBIDDEN,
+            "static server.toml clients are read-only",
+        );
+    }
+    let removed = {
+        match &svc.store {
+            Some(st) => st.lock().unwrap().remove(&name),
+            None => return err_json(StatusCode::SERVICE_UNAVAILABLE, "store disabled"),
+        }
+    };
+    match removed {
+        Ok(true) => {
+            if let Err(e) = svc.rebuild_identity() {
+                return err_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("rebuild identity failed: {e}"),
+                );
+            }
+            tracing::warn!(client = %name, "client removed from dashboard; its next login will be rejected");
+            Json(ApiResponse::ok(serde_json::json!({ "removed": name }))).into_response()
+        }
+        Ok(false) => err_json(StatusCode::NOT_FOUND, "unknown client"),
+        Err(e) => err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("persist failed: {e}"),
+        ),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ClientConfigQuery {
+    server: Option<String>,
+    #[serde(rename = "serverName")]
+    server_name: Option<String>,
+    tls: Option<bool>,
+}
+
+async fn policy_client_config(
+    State(state): State<Arc<DashState>>,
+    Path(name): Path<String>,
+    Query(q): Query<ClientConfigQuery>,
+) -> Response {
+    let svc = &state.svc;
+    let client = svc
+        .cfg()
+        .clients
+        .iter()
+        .find(|c| c.name == name)
+        .cloned()
+        .or_else(|| {
+            svc.store
+                .as_ref()
+                .and_then(|st| st.lock().unwrap().get(&name).cloned())
+        });
+    let Some(client) = client else {
+        return err_json(StatusCode::NOT_FOUND, "unknown client");
+    };
+    if client.token.trim().is_empty() {
+        return err_json(
+            StatusCode::CONFLICT,
+            "this entry stores only a sha256 digest; config generation needs the plaintext token",
+        );
+    }
+    let server = q
+        .server
+        .unwrap_or_else(|| "YOUR_SERVER_HOST:9527".to_string());
+    let tls = q.tls.unwrap_or(svc.cfg().transport.tls.force);
+    let server_name = q.server_name.unwrap_or_else(|| {
+        server
+            .rsplit_once(':')
+            .map(|(h, _)| h.to_string())
+            .unwrap_or_else(|| server.clone())
+    });
+    let body = crate::service::render_client_config(&client, &server, &server_name, tls);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }

@@ -70,6 +70,14 @@ window = ["always"]
 enabled = false
 manifest = "./update-manifest.json"
 
+# ---------------------------------------------------------------------------
+# Dashboard-managed clients ([[clients]] created in the WebUI live here).
+# The path must be WRITABLE — typically a mounted data dir, not server.toml's
+# read-only conf mount. Empty = dashboard token management disabled.
+# ---------------------------------------------------------------------------
+[policy]
+store = "/data/clients.json"
+
 [transport]
 tcpMux = true
 muxKeepaliveSecs = 30

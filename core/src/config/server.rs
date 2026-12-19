@@ -56,6 +56,20 @@ pub struct ServerConfig {
     /// Client self-upgrade advertisement (manifest with per-target assets).
     #[serde(default)]
     pub update: ServerUpdateConfig,
+
+    /// Dashboard-managed client credentials/policies (writable store).
+    #[serde(default)]
+    pub policy: PolicyStoreConfig,
+}
+
+/// `[policy]`: dashboard-managed `[[clients]]` entries live in a writable
+/// JSON store so tokens and policies can be created/rotated from the WebUI
+/// without editing server.toml or restarting the server.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PolicyStoreConfig {
+    /// Path to the managed-clients JSON store. Empty = management disabled.
+    #[serde(default)]
+    pub store: String,
 }
 
 /// `[update]`: where the server reads the client upgrade manifest from.
@@ -432,6 +446,7 @@ impl Default for ServerConfig {
             udp_packet_size: default_udp_packet_size(),
             log: super::LogConfig::default(),
             update: ServerUpdateConfig::default(),
+            policy: PolicyStoreConfig::default(),
         }
     }
 }
@@ -453,6 +468,9 @@ impl ServerConfig {
     fn resolve_paths(&mut self, base: &Path) {
         if !self.update.manifest.trim().is_empty() {
             self.update.manifest = super::resolve_maybe_relative(base, &self.update.manifest);
+        }
+        if !self.policy.store.trim().is_empty() {
+            self.policy.store = super::resolve_maybe_relative(base, &self.policy.store);
         }
         let tls = &mut self.transport.tls;
         tls.cert_file = super::resolve_maybe_relative(base, &tls.cert_file);

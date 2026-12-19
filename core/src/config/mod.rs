@@ -10,8 +10,9 @@ pub use client::{
 pub use env::{contains_env_placeholders, expand_env_placeholders};
 pub use log::LogConfig;
 pub use server::{
-    parse_host_port, ClientAuth, DashboardConfig, DashboardTlsConfig, QuicConfig, ServerConfig,
-    ServerTlsConfig, ServerTransportConfig, ServerUpdateConfig, TunnelRule,
+    parse_host_port, ClientAuth, DashboardConfig, DashboardTlsConfig, PolicyStoreConfig,
+    QuicConfig, ServerConfig, ServerTlsConfig, ServerTransportConfig, ServerUpdateConfig,
+    TunnelRule,
 };
 
 use anyhow::Context;

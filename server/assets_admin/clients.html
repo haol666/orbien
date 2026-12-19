@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ORBIEN · 客户端与 Token 管理</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;background:#f2f5fa;color:#1f2d3d;line-height:1.6;padding:24px}
+.wrap{max-width:1080px;margin:0 auto}
+h1{font-size:22px;margin-bottom:4px}
+.sub{color:#64748b;font-size:13px;margin-bottom:20px}
+.card{background:#fff;border-radius:10px;box-shadow:0 1px 6px rgba(15,30,51,.07);padding:20px;margin-bottom:18px}
+h2{font-size:16px;margin-bottom:12px;color:#0f1e33}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{background:#eef3fb;text-align:left;padding:9px 10px;font-size:12.5px;color:#0f1e33}
+td{padding:9px 10px;border-top:1px solid #e5eaf2;vertical-align:top}
+tr:hover td{background:#f8fafc}
+code,.mono{font-family:'Cascadia Code',Consolas,monospace;font-size:12.5px;background:#eef5ff;padding:1px 5px;border-radius:4px;color:#2563eb}
+.badge{display:inline-block;font-size:11px;padding:1px 8px;border-radius:10px;margin-left:6px}
+.badge.ok{background:#e8f5e9;color:#1b7e34}
+.badge.no{background:#fdecea;color:#b3261e}
+.badge.static{background:#f1f3f5;color:#5b6b80}
+button{border:none;border-radius:6px;padding:6px 14px;font-size:13px;cursor:pointer;font-family:inherit;margin-right:6px}
+.btn-p{background:#2563eb;color:#fff}
+.btn-s{background:#e8f0fe;color:#2563eb}
+.btn-d{background:#fdecea;color:#b3261e}
+button:hover{opacity:.85}
+input[type=text],input[type=number],select{border:1px solid #cbd5e1;border-radius:6px;padding:6px 10px;font-size:13px;font-family:inherit;width:100%}
+label{font-size:12.5px;color:#5b6b80;display:block;margin-bottom:4px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.trow{display:grid;grid-template-columns:1.4fr .9fr 1fr .7fr auto;gap:8px;align-items:end;margin-bottom:8px}
+.trow .th{font-size:11px;color:#94a3b8;text-align:center;padding-bottom:2px}
+.tog{white-space:nowrap;text-align:center}
+textarea{width:100%;height:320px;font-family:'Cascadia Code',Consolas,monospace;font-size:12px;border:1px solid #cbd5e1;border-radius:6px;padding:10px;background:#0f172a;color:#e2e8f0;white-space:pre}
+.notice{background:#fff8e6;border-left:4px solid #d97706;padding:12px 16px;border-radius:8px;font-size:13.5px;margin-bottom:18px;display:none}
+.ok-box{background:#e8f5e9;border-left:4px solid #16a34a;padding:12px 16px;border-radius:8px;margin-bottom:14px;display:none}
+.ok-box code{background:#fff;color:#1b7e34;user-select:all;font-size:14px}
+.modal-bg{position:fixed;inset:0;background:rgba(15,30,51,.45);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal{background:#fff;border-radius:12px;max-width:760px;width:100%;padding:22px;max-height:90vh;overflow:auto}
+.row-actions{white-space:nowrap}
+.field-hint{font-size:11.5px;color:#94a3b8;margin-top:2px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}.trow{grid-template-columns:1fr 1fr;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>客户端与 Token 管理</h1>
+  <p class="sub">创建客户端凭据、绑定隧道端口，并生成可直接下发的完整客户端配置。改动即时生效（新登录起作用），无需重启服务。</p>
+
+  <div class="notice" id="notice"></div>
+  <div class="ok-box" id="tokenBox">
+    <strong id="tokenBoxTitle">已创建 —— Token 只展示这一次，请立即保存：</strong><br><br>
+    <code id="newToken"></code><br><br>
+    <button class="btn-p" onclick="copyText(document.getElementById('newToken').textContent)">复制 Token</button>
+    <button class="btn-s" id="tokenCfgBtn">生成该机配置</button>
+  </div>
+
+  <div class="card">
+    <h2>新增客户端</h2>
+    <div class="grid">
+      <div>
+        <label>客户端名称（user，唯一，字母数字-_）</label>
+        <input type="text" id="f-name" placeholder="如 ubuntu-c / win2016-b">
+      </div>
+      <div>
+        <label>开放时间窗</label>
+        <input type="text" id="f-window" value="always" placeholder="always / Mon-Fri 09:00-18:00，多个用逗号分隔">
+        <div class="field-hint">留空 = 永不开放；支持 08:00-20:00、跨夜 22:00-02:00、weekdays、weekend</div>
+      </div>
+    </div>
+    <div style="margin:14px 0 6px">
+      <label>隧道（name → 服务端端口）——端口全局唯一，客户端端口将由此下发</label>
+      <div id="tunnels">
+        <div class="trow">
+          <div><div class="th">隧道名（唯一）</div><input type="text" class="t-name" value="ssh"></div>
+          <div><div class="th">端口</div><input type="number" class="t-port" value="19030" min="1" max="65535"></div>
+          <div><div class="th">协议</div><select class="t-proto"><option>tcp</option><option>udp</option></select></div>
+          <div class="tog"><div class="th">启用</div><input type="checkbox" class="t-en" checked></div>
+          <button class="btn-d" onclick="removeTunnelRow(this)">删除</button>
+        </div>
+      </div>
+      <button class="btn-s" onclick="addTunnelRow()">+ 添加隧道</button>
+    </div>
+    <div style="margin-top:16px">
+      <button class="btn-p" onclick="createClient()">创建并生成 Token</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>已登记客户端 <span id="cnt" style="color:#94a3b8;font-weight:400;font-size:13px"></span></h2>
+    <div style="overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th style="width:15%">名称</th><th style="width:8%">状态</th><th style="width:16%">时间窗</th>
+        <th style="width:24%">隧道（名 : 端口）</th><th style="width:13%">Token</th><th style="width:24%">操作</th>
+      </tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="modalBg" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <h2 id="m-title" style="margin-bottom:14px">客户端配置</h2>
+    <div class="grid" style="margin-bottom:12px">
+      <div>
+        <label>服务端地址（host:port）</label>
+        <input type="text" id="m-server" value="lan.v.yt6.cn:9527">
+      </div>
+      <div style="display:flex;align-items:end;gap:10px">
+        <div>
+          <label>TLS SNI（证书域名）</label>
+          <input type="text" id="m-sni" value="lan.v.yt6.cn">
+        </div>
+        <label class="tog" style="margin:0 0 8px"><input type="checkbox" id="m-tls" checked> TLS</label>
+      </div>
+    </div>
+    <textarea id="m-config" readonly></textarea>
+    <div style="margin-top:12px;text-align:right">
+      <button class="btn-s" onclick="copyText(document.getElementById('m-config').value)">复制全部</button>
+      <button class="btn-p" onclick="downloadConfig()">下载 orbien.toml</button>
+      <button class="btn-d" onclick="closeModal()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let items = [];
+let curItem = null;
+
+function api(method, url, body) {
+  return fetch(url, {
+    method, credentials: 'same-origin',
+    headers: body ? {'Content-Type':'application/json'} : {},
+    body: body ? JSON.stringify(body) : undefined
+  }).then(async r => {
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.msg || ('HTTP ' + r.status));
+    return j;
+  });
+}
+
+function addTunnelRow() {
+  const div = document.createElement('div');
+  div.className = 'trow';
+  div.innerHTML = '<div><div class="th">隧道名（唯一）</div><input type="text" class="t-name"></div>'
+    + '<div><div class="th">端口</div><input type="number" class="t-port" min="1" max="65535"></div>'
+    + '<div><div class="th">协议</div><select class="t-proto"><option>tcp</option><option>udp</option></select></div>'
+    + '<div class="tog"><div class="th">启用</div><input type="checkbox" class="t-en" checked></div>'
+    + '<button class="btn-d" onclick="removeTunnelRow(this)">删除</button>';
+  document.getElementById('tunnels').appendChild(div);
+}
+function removeTunnelRow(btn){ btn.parentElement.remove(); }
+
+function collectForm() {
+  const tunnels = [];
+  document.querySelectorAll('#tunnels .trow').forEach(r => {
+    const name = r.querySelector('.t-name').value.trim();
+    const port = parseInt(r.querySelector('.t-port').value, 10);
+    if (!name || !port) return;
+    tunnels.push({
+      name, port,
+      protocol: r.querySelector('.t-proto').value,
+      enabled: r.querySelector('.t-en').checked,
+      window: ['always']
+    });
+  });
+  const win = document.getElementById('f-window').value.trim();
+  return {
+    name: document.getElementById('f-name').value.trim(),
+    enabled: true,
+    window: win ? win.split(/[，,]\s*/).filter(Boolean) : [],
+    protocols: [],
+    tunnels
+  };
+}
+
+function showToken(token, title, cfgName) {
+  document.getElementById('tokenBoxTitle').textContent = title;
+  document.getElementById('newToken').textContent = token;
+  document.getElementById('tokenBox').style.display = 'block';
+  document.getElementById('tokenCfgBtn').onclick = () => openConfig(cfgName);
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function createClient() {
+  const body = collectForm();
+  if (!body.name) { alert('请填写客户端名称'); return; }
+  if (body.tunnels.length === 0) { alert('至少配置一条隧道'); return; }
+  api('POST', '/api/v1/policies', body).then(j => {
+    showToken(j.token, '已创建 —— Token 只展示这一次，请立即保存：', body.name);
+    load();
+  }).catch(e => alert('创建失败：' + e.message));
+}
+
+function toggleClient(name, enabled) {
+  const it = items.find(i => i.name === name);
+  if (!it) return;
+  if (!it.managed) { alert('server.toml 里的静态客户端只能改服务器上的配置文件'); return; }
+  api('PUT', '/api/v1/policies/' + name, {
+    name, enabled, window: it.window, protocols: it.protocols,
+    tunnels: it.tunnels.map(t => ({name:t.name, port:t.port, protocol:t.protocol, enabled:t.enabled, window:t.window}))
+  }).then(load).catch(e => alert('更新失败：' + e.message));
+}
+
+function rotateToken(name) {
+  if (!confirm('重置 ' + name + ' 的 Token？该机换用新 Token 前将无法重新登录（已连着的会话不受影响）。')) return;
+  api('POST', '/api/v1/policies/' + name + '/token').then(j => {
+    showToken(j.token, '新 Token —— 只展示这一次，请立即下发给该机：', name);
+    load();
+  }).catch(e => alert('重置失败：' + e.message));
+}
+
+function removeClient(name) {
+  if (!confirm('删除 ' + name + '？该机下次登录将被拒绝（在线会话直到断开为止不受影响）。')) return;
+  api('DELETE', '/api/v1/policies/' + name).then(load).catch(e => alert('删除失败：' + e.message));
+}
+
+function openConfig(name) {
+  curItem = items.find(i => i.name === name);
+  document.getElementById('m-title').textContent = '客户端配置 — ' + name;
+  renderConfig();
+  document.getElementById('m-server').oninput = renderConfig;
+  document.getElementById('m-sni').oninput = renderConfig;
+  document.getElementById('m-tls').onchange = renderConfig;
+  document.getElementById('modalBg').style.display = 'flex';
+}
+function renderConfig() {
+  if (!curItem) return;
+  const server = document.getElementById('m-server').value.trim() || 'YOUR_SERVER_HOST:9527';
+  const tls = document.getElementById('m-tls').checked;
+  const sni = document.getElementById('m-sni').value.trim() || server.split(':')[0];
+  fetch('/api/v1/policies/' + encodeURIComponent(curItem.name)
+      + '/config?server=' + encodeURIComponent(server)
+      + '&serverName=' + encodeURIComponent(sni)
+      + '&tls=' + tls, {credentials:'same-origin'})
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    .then(t => document.getElementById('m-config').value = t)
+    .catch(e => document.getElementById('m-config').value = '生成失败：' + e.message
+      + '\n（若为 409，该客户端只存了 sha256 摘要，无法回填明文 token）');
+}
+function downloadConfig() {
+  const blob = new Blob([document.getElementById('m-config').value], {type:'text/plain'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'orbien.toml';
+  a.click();
+}
+function closeModal(){ document.getElementById('modalBg').style.display = 'none'; }
+
+function copyText(t) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).catch(function(){ legacyCopy(t); });
+  } else { legacyCopy(t); }
+}
+function legacyCopy(t) {
+  const ta = document.createElement('textarea');
+  ta.value = t; document.body.appendChild(ta); ta.select();
+  document.execCommand('copy'); ta.remove();
+}
+
+function esc(s){ const d=document.createElement('div'); d.textContent=(s==null)?'':String(s); return d.innerHTML; }
+
+function load() {
+  api('GET', '/api/v1/policies').then(j => {
+    items = j.data.items || [];
+    document.getElementById('cnt').textContent = '(' + items.length + ')';
+    if (!j.data.managedEnabled) {
+      const n = document.getElementById('notice');
+      n.style.display = 'block';
+      n.innerHTML = '<strong>管理存储未启用：</strong>服务端 [policy].store 未配置。在 server.toml 加 <code>[policy]</code> 段，<code>store = "/data/clients.json"</code>，并把该目录以读写方式挂载进容器，重启后即可在页面创建客户端。';
+    }
+    const tb = document.getElementById('tbody');
+    if (items.length === 0) {
+      tb.innerHTML = '<tr><td colspan="6" style="color:#94a3b8;text-align:center;padding:22px">暂无客户端，先用上方的表单创建一个</td></tr>';
+      return;
+    }
+    tb.innerHTML = items.map(i => {
+      const tunnels = i.tunnels.map(t =>
+        '<code>' + esc(t.name) + ':' + esc(t.port) + '</code>' + (t.enabled ? '' : ' <span style="color:#b3261e;font-size:11px">停</span>')
+      ).join(' ') || '<span style="color:#94a3b8">—</span>';
+      const badge = i.enabled ? '<span class="badge ok">开放</span>' : '<span class="badge no">停用</span>';
+      const tag = i.managed ? '' : '<span class="badge static">静态</span>';
+      const nm = esc(i.name);
+      const acts = ['<button class="btn-s" onclick="openConfig(\'' + nm + '\')">配置</button>'];
+      if (i.managed) {
+        acts.push('<button class="btn-s" onclick="toggleClient(\'' + nm + '\',' + (!i.enabled) + ')">' + (i.enabled ? '停用' : '启用') + '</button>');
+        acts.push('<button class="btn-s" onclick="rotateToken(\'' + nm + '\')">换Token</button>');
+        acts.push('<button class="btn-d" onclick="removeClient(\'' + nm + '\')">删除</button>');
+      }
+      return '<tr><td><strong>' + nm + '</strong>' + tag + '</td>'
+        + '<td>' + badge + '</td>'
+        + '<td style="font-size:12px">' + esc((i.window || []).join(', ') || '（永不）') + '</td>'
+        + '<td>' + tunnels + '</td>'
+        + '<td class="mono" style="font-size:11px">' + esc(i.token_preview) + '</td>'
+        + '<td class="row-actions">' + acts.join('') + '</td></tr>';
+    }).join('');
+  }).catch(e => {
+    document.getElementById('tbody').innerHTML = '<tr><td colspan="6" style="color:#b3261e">加载失败：' + esc(e.message) + '</td></tr>';
+  });
+}
+load();
+</script>
+</body>
+</html>

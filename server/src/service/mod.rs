@@ -1,14 +1,17 @@
 mod agent_registry;
 mod ingress;
+mod policy_store;
 mod session_registry;
 mod session_table;
+
+pub(crate) use policy_store::{generate_token, render_client_config, validate_entry, PolicyStore};
 
 use crate::metrics::MemMetrics;
 use crate::tunnel::{
     run_http_gw_listener, run_https_gw_listener, HttpGw, HttpsGw, PortTable, TunnelRegistry,
 };
 use agent_registry::AgentRegistry;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::Local;
 use orbien_core::auth::AuthTable;
 use orbien_core::config::ServerConfig;
@@ -27,10 +30,14 @@ pub struct Service {
     cfg: ServerConfig,
     pub(crate) controls: Arc<Mutex<SessionMap>>,
     pub(crate) agents: Arc<AgentRegistry>,
-    pub(crate) auth: Arc<AuthTable>,
+    /// Auth table, rebuilt whenever the managed policy store changes.
+    pub(crate) auth: std::sync::RwLock<AuthTable>,
     /// Replay cache for legacy (v3.10.0) HMAC login digests.
     pub(crate) replay: orbien_core::auth::ReplayCache,
-    pub(crate) policies: HashMap<String, Arc<ClientPolicy>>,
+    /// Client policies (static + managed), rebuilt with `auth`.
+    pub(crate) policies: std::sync::RwLock<HashMap<String, Arc<ClientPolicy>>>,
+    /// Dashboard-managed [[clients]] store, when [policy].store is configured.
+    pub(crate) store: Option<std::sync::Mutex<PolicyStore>>,
     /// Client upgrade manifest, when `[update]` is enabled and loaded.
     pub(crate) update: Option<Arc<crate::update::Manifest>>,
     http_gw: Option<Arc<HttpGw>>,
@@ -45,17 +52,32 @@ pub struct Service {
 
 impl Service {
     pub fn new(cfg: ServerConfig) -> Result<Self> {
-        let client_entries: Vec<(String, String, String)> = cfg
-            .clients
-            .iter()
-            .map(|c| (c.name.clone(), c.token.clone(), c.token_sha256.clone()))
-            .collect();
-        let mut policies = HashMap::new();
-        for c in &cfg.clients {
-            let policy = ClientPolicy::from_config(c)?;
-            policies.insert(c.name.trim().to_string(), Arc::new(policy));
-        }
-        let auth = Arc::new(AuthTable::build(&cfg.auth.token, &client_entries)?);
+        let store = if cfg.policy.store.trim().is_empty() {
+            None
+        } else {
+            match PolicyStore::open(&cfg.policy.store).map(std::sync::Mutex::new) {
+                Ok(st) => {
+                    tracing::info!(
+                        path = %cfg.policy.store,
+                        managed = st.lock().unwrap().entries().len(),
+                        "managed client policy store loaded"
+                    );
+                    Some(st)
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to open policy store; dashboard management disabled");
+                    None
+                }
+            }
+        };
+        let merged: Vec<orbien_core::config::ClientAuth> = {
+            let mut v = cfg.clients.clone();
+            if let Some(st) = &store {
+                v.extend(st.lock().unwrap().entries().iter().cloned());
+            }
+            v
+        };
+        let (auth, policies) = build_identity(&cfg, &merged)?;
         if auth.is_empty() {
             tracing::error!(
                 "no token configured (auth.token empty and no [[clients]]): all client logins will be rejected"
@@ -107,9 +129,10 @@ impl Service {
             cfg,
             controls: Arc::new(Mutex::new(HashMap::new())),
             agents: Arc::new(AgentRegistry::new()),
-            auth,
+            auth: std::sync::RwLock::new(auth),
             replay: orbien_core::auth::ReplayCache::new(),
-            policies,
+            policies: std::sync::RwLock::new(policies),
+            store,
             update,
             http_gw,
             https_gw,
@@ -232,6 +255,24 @@ impl Service {
         }
     }
 
+    /// Rebuild auth table + policy map from static config plus the managed
+    /// store. Called after every dashboard-driven mutation; affects the next
+    /// login of each client (existing control sessions keep their policy).
+    pub(crate) fn rebuild_identity(&self) -> Result<()> {
+        let merged: Vec<orbien_core::config::ClientAuth> = {
+            let mut v = self.cfg.clients.clone();
+            if let Some(st) = &self.store {
+                let s = st.lock().unwrap();
+                v.extend(s.entries().iter().cloned());
+            }
+            v
+        };
+        let (auth, policies) = build_identity(&self.cfg, &merged)?;
+        *self.auth.write().unwrap() = auth;
+        *self.policies.write().unwrap() = policies;
+        Ok(())
+    }
+
     pub fn cfg(&self) -> &ServerConfig {
         &self.cfg
     }
@@ -285,6 +326,26 @@ impl Service {
 /// Periodic enforcement of policy windows: closes tunnels whose client-level
 /// or tunnel-level open window has ended. The client-side scheduler is
 /// best-effort; this sweep is the authority.
+fn build_identity(
+    cfg: &ServerConfig,
+    clients: &[orbien_core::config::ClientAuth],
+) -> Result<(AuthTable, HashMap<String, Arc<ClientPolicy>>)> {
+    let client_entries: Vec<(String, String, String)> = clients
+        .iter()
+        .map(|c| (c.name.clone(), c.token.clone(), c.token_sha256.clone()))
+        .collect();
+    let mut policies = HashMap::new();
+    for c in clients {
+        let policy = ClientPolicy::from_config(c)
+            .with_context(|| format!("client '{}': invalid policy", c.name))?;
+        policies.insert(c.name.trim().to_string(), Arc::new(policy));
+    }
+    Ok((
+        AuthTable::build(&cfg.auth.token, &client_entries)?,
+        policies,
+    ))
+}
+
 async fn policy_sweep(svc: Arc<Service>) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
     loop {
